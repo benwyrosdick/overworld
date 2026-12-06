@@ -1,0 +1,42 @@
+.gitignore
+  h_4d9554034adb05 4-7
+README.md
+  h_4d9554034adb05 1-59
+convex/_generated/api.d.ts
+  h_4d9554034adb05 1-49
+convex/_generated/api.js
+  h_4d9554034adb05 1-23
+convex/_generated/dataModel.d.ts
+  h_4d9554034adb05 1-60
+convex/_generated/server.d.ts
+  h_4d9554034adb05 1-162
+convex/_generated/server.js
+  h_4d9554034adb05 1-101
+convex/maps.ts
+  h_4d9554034adb05 1-70
+convex/schema.ts
+  h_4d9554034adb05 1-28
+package-lock.json
+  h_4d9554034adb05 1-1206
+package.json
+  h_4d9554034adb05 1-17
+scripts/import-maps.mjs
+  h_4d9554034adb05 1-15
+vite.config.js
+  h_4d9554034adb05 1-7
+web/app.js
+  h_4d9554034adb05 2-3,6,9-15,744,835-870,879-881,886-890,1006,1014-1017,1048-1051,1053-1068
+web/index.html
+  h_4d9554034adb05 45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "398d03c5d63cda772121a2cd5be5bd916e87b93c",
+  "prompts": {},
+  "humans": {
+    "h_4d9554034adb05": {
+      "author": "Ben Wyrosdick <ben.wyrosdick@gmail.com>"
+    }
+  }
+}
