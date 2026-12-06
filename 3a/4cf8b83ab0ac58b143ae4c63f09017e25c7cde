@@ -1,0 +1,34 @@
+web/app.js
+  s_e2f126cccef64c::t_47565e22b02d9f 14-15,18,29-35,55-57,165,754-1055,1161,1164,1184,1205,1261-1263,1265-1267,1272,1277-1281,1286-1287,1289,1298-1299,1301,1304-1315,1317-1319,1322-1334,1336,1355-1367,1411-1414,1423,1438
+  s_e2f126cccef64c::t_b2c7a72cbc10bf 1264
+convex/schema.ts
+  s_e2f126cccef64c::t_0209af359395c6 28-35
+README.md
+  s_e2f126cccef64c::t_0bf8838aa62f64 51-68
+  s_e2f126cccef64c::t_7c92b8ed15cc15 69
+convex/_generated/api.d.ts
+  s_e2f126cccef64c::t_0209af359395c6 12,22
+convex/tokens.ts
+  s_e2f126cccef64c::t_3f0298bbfe0d81 4,10,31-32,54,63,71
+  s_e2f126cccef64c::t_0209af359395c6 1-3,5-9,11-30,33-53,55-62,64-70,72-76
+web/style.css
+  s_e2f126cccef64c::t_eda7d5fa410e07 109-110,162-205
+web/index.html
+  s_e2f126cccef64c::t_eda7d5fa410e07 23,36-48,55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3a4cf8b83ab0ac58b143ae4c63f09017e25c7cde",
+  "prompts": {},
+  "sessions": {
+    "s_e2f126cccef64c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a1e53bec-2d9c-46fa-a973-c81164c7159d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ben Wyrosdick <ben.wyrosdick@gmail.com>"
+    }
+  }
+}
