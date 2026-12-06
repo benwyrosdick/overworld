@@ -1,0 +1,76 @@
+import { queryGeneric as query, mutationGeneric as mutation } from "convex/server";
+import type { GenericMutationCtx, GenericDataModel } from "convex/server";
+import { v } from "convex/values";
+import type { GenericId } from "convex/values";
+
+// Map tokens: markers showing where a player or the party is. Each token
+// belongs to one map (by slug) and lives in its own row, so moving one is a
+// tiny patch that live-updates every viewer of that map.
+
+const MAX_NAME = 40;
+
+type Ctx = GenericMutationCtx<GenericDataModel>;
+
+function cleanName(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) throw new Error("Token name cannot be empty");
+  if (trimmed.length > MAX_NAME) throw new Error(`Token name is longer than ${MAX_NAME} characters`);
+  return trimmed;
+}
+
+async function checkHex(ctx: Ctx, slug: string, col: number, row: number) {
+  const map = await ctx.db.query("maps").withIndex("by_slug", q => q.eq("slug", slug)).unique();
+  if (!map) throw new Error("Map not found");
+  const { cols, rows } = map.data.meta;
+  if (!Number.isInteger(col) || !Number.isInteger(row) ||
+      col < 0 || col >= cols || row < 0 || row >= rows) {
+    throw new Error("Token hex is outside the map");
+  }
+}
+
+async function getToken(ctx: Ctx, id: GenericId<"tokens">) {
+  const token = await ctx.db.get(id);
+  if (!token) throw new Error("Token not found");
+  return token;
+}
+
+export const list = query({
+  args: { slug: v.string() },
+  handler: async (ctx, { slug }) =>
+    (await ctx.db.query("tokens").withIndex("by_slug", q => q.eq("slug", slug)).collect())
+      .map(t => ({ _id: t._id, name: t.name, col: t.col, row: t.row })),
+});
+
+export const add = mutation({
+  args: { slug: v.string(), name: v.string(), col: v.number(), row: v.number() },
+  handler: async (ctx, { slug, name, col, row }) => {
+    const clean = cleanName(name);
+    await checkHex(ctx, slug, col, row);
+    return await ctx.db.insert("tokens", { slug, name: clean, col, row });
+  },
+});
+
+export const move = mutation({
+  args: { id: v.id("tokens"), col: v.number(), row: v.number() },
+  handler: async (ctx, { id, col, row }) => {
+    const token = await getToken(ctx, id);
+    await checkHex(ctx, token.slug, col, row);
+    await ctx.db.patch(token._id, { col, row });
+  },
+});
+
+export const rename = mutation({
+  args: { id: v.id("tokens"), name: v.string() },
+  handler: async (ctx, { id, name }) => {
+    const token = await getToken(ctx, id);
+    await ctx.db.patch(token._id, { name: cleanName(name) });
+  },
+});
+
+export const remove = mutation({
+  args: { id: v.id("tokens") },
+  handler: async (ctx, { id }) => {
+    const token = await getToken(ctx, id);
+    await ctx.db.delete(token._id);
+  },
+});

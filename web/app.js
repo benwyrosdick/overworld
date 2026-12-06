@@ -11,8 +11,11 @@ const convexUrl = import.meta.env.VITE_CONVEX_URL;
 const client = convexUrl ? new ConvexClient(convexUrl) : null;
 const api = Object.fromEntries(["list", "get", "put"].map(
   name => [name, makeFunctionReference(`maps:${name}`)]));
+const tokenApi = Object.fromEntries(["list", "add", "move", "rename", "remove"].map(
+  name => [name, makeFunctionReference(`tokens:${name}`)]));
 let selectedSlug = null;
 let stopMapSubscription = null;
+let stopTokenSubscription = null;
 
 const canvas = document.getElementById("map");
 const ctx = canvas.getContext("2d");
@@ -23,6 +26,13 @@ const hexInfoEl = document.getElementById("hexInfo");
 const measureInfoEl = document.getElementById("measureInfo");
 const measureToggle = document.getElementById("measureToggle");
 const fileInput = document.getElementById("fileInput");
+const addTokenBtn = document.getElementById("addToken");
+const tokenListEl = document.getElementById("tokenList");
+const tokenEmptyEl = document.getElementById("tokenEmpty");
+const tokenEditorEl = document.getElementById("tokenEditor");
+const tokenNameEl = document.getElementById("tokenName");
+const tokenHexEl = document.getElementById("tokenHex");
+const tokenErrorEl = document.getElementById("tokenError");
 
 // Unit hex corners, pointy-top: angles 30° + k·60°.
 const CORNER_X = [], CORNER_Y = [];
@@ -42,6 +52,9 @@ let focusTerrain = null;   // legend isolation
 let drawQueued = false;
 let dragState = null;
 let defOf = {};           // terrain id -> terrain def (color + texture)
+let tokens = [];           // [{_id, name, col, row}] for the selected map
+let selectedTokenId = null;
+let pendingTokenSelect = null;  // id of a token we just added, to select on arrival
 
 // ---------------------------------------------------------------- coordinates
 
@@ -149,6 +162,7 @@ function draw() {
   drawCities();
   drawHover();
   drawPins();
+  drawTokens();
 }
 
 function drawTerrain(ctx, view, W, H) {
@@ -737,6 +751,308 @@ function drawCities() {
   }
 }
 
+// ---------------------------------------------------------------- tokens
+
+// Distinct, high-contrast marker colors; each token keeps one, picked from a
+// hash of its id so every viewer sees the same color for the same token.
+const TOKEN_COLORS = ["#e5484d", "#3e8eff", "#2fb36d", "#f5a524",
+                      "#a96cff", "#13b5a0", "#ee5fae", "#f76b15"];
+
+function tokenColor(id) {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (Math.imul(h, 31) + id.charCodeAt(i)) | 0;
+  return TOKEN_COLORS[(h >>> 0) % TOKEN_COLORS.length];
+}
+
+// Screen-space size with a floor and a ceiling, so a token stays a readable
+// marker when zoomed far out and doesn't swallow its hex when zoomed in.
+function tokenRadius() {
+  return Math.max(7, Math.min(16, view.scale * 0.55));
+}
+
+const TOKEN_FONT = "600 12px system-ui, sans-serif";
+
+// Where a token is drawn: under the pointer while it's being dragged,
+// otherwise centred on its hex.
+function tokenScreen(t) {
+  if (dragState && dragState.tokenId === t._id && dragState.moved) {
+    return { x: dragState.px, y: dragState.py };
+  }
+  const w = worldOf(t.col, t.row);
+  return { x: w.x * view.scale + view.offX, y: w.y * view.scale + view.offY };
+}
+
+function visibleTokens() {
+  return tokens.filter(t => inMap(t.col, t.row));
+}
+
+function drawTokens() {
+  if (!map || !tokens.length) return;
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  const r = tokenRadius();
+  // Selected token on top of the rest; a dragged token on top of everything.
+  const order = visibleTokens().sort((a, b) =>
+    tokenRank(a) - tokenRank(b));
+  ctx.textBaseline = "middle";
+  for (const t of order) {
+    const { x, y } = tokenScreen(t);
+    if (x < -200 || y < -40 || x > W + 40 || y > H + 40) continue;
+    const dragging = dragState && dragState.tokenId === t._id && dragState.moved;
+    const dropOk = !dragging || (hover && inMap(hover.col, hover.row));
+    ctx.globalAlpha = dropOk ? 1 : 0.45;
+    if (t._id === selectedTokenId) {
+      ctx.beginPath();
+      ctx.arc(x, y, r + 4, 0, Math.PI * 2);
+      ctx.strokeStyle = "#57a8ff";
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    }
+    // drop shadow, dark rim, white ring, colored core
+    ctx.beginPath();
+    ctx.arc(x + 1, y + 2, r + 1, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, y, r + 1, 0, Math.PI * 2);
+    ctx.fillStyle = "#0a0f18";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, y, r * 0.72, 0, Math.PI * 2);
+    ctx.fillStyle = tokenColor(t._id);
+    ctx.fill();
+    if (r >= 10) {
+      ctx.font = `700 ${Math.round(r * 0.9)}px system-ui, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(Array.from(t.name)[0].toUpperCase(), x, y + 0.5);
+    }
+    ctx.font = TOKEN_FONT;
+    ctx.textAlign = "left";
+    ctx.lineWidth = 4;
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "rgba(8, 12, 20, 0.9)";
+    ctx.strokeText(t.name, x + r + 5, y);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(t.name, x + r + 5, y);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function tokenRank(t) {
+  if (dragState && dragState.tokenId === t._id) return 2;
+  return t._id === selectedTokenId ? 1 : 0;
+}
+
+// Topmost token whose marker or name label is under a screen point.
+function tokenAt(sx, sy) {
+  if (!map) return null;
+  const r = tokenRadius();
+  ctx.font = TOKEN_FONT;
+  const order = visibleTokens().sort((a, b) => tokenRank(b) - tokenRank(a));
+  for (const t of order) {
+    const { x, y } = tokenScreen(t);
+    if (Math.hypot(sx - x, sy - y) <= r + 3) return t;
+    const labelW = ctx.measureText(t.name).width;
+    if (sx >= x + r && sx <= x + r + 5 + labelW + 2 && Math.abs(sy - y) <= 9) return t;
+  }
+  return null;
+}
+
+function tokenById(id) {
+  return tokens.find(t => t._id === id) || null;
+}
+
+function applyTokens(list) {
+  tokens = list || [];
+  if (pendingTokenSelect && tokenById(pendingTokenSelect)) {
+    const id = pendingTokenSelect;
+    pendingTokenSelect = null;
+    selectToken(id, { focusName: true });
+    return;
+  }
+  if (selectedTokenId && !tokenById(selectedTokenId)) selectedTokenId = null;
+  if (dragState && dragState.tokenId && !tokenById(dragState.tokenId)) {
+    dragState = null;
+    canvas.classList.remove("dragging-token");
+  }
+  renderTokenPanel();
+  scheduleDraw();
+}
+
+function selectToken(id, { focusName = false } = {}) {
+  selectedTokenId = id && tokenById(id) ? id : null;
+  showTokenError("");
+  renderTokenPanel({ syncName: true });
+  scheduleDraw();
+  if (focusName && selectedTokenId) {
+    tokenNameEl.focus();
+    tokenNameEl.select();
+  }
+}
+
+function showTokenError(msg) {
+  tokenErrorEl.textContent = msg;
+  tokenErrorEl.hidden = !msg;
+}
+
+function renderTokenPanel({ syncName = false } = {}) {
+  addTokenBtn.disabled = !client || !map;
+  tokenListEl.innerHTML = "";
+  for (const t of tokens) {
+    const li = document.createElement("li");
+    li.classList.toggle("active", t._id === selectedTokenId);
+    const dot = document.createElement("span");
+    dot.className = "tokdot";
+    dot.style.background = tokenColor(t._id);
+    const nm = document.createElement("span");
+    nm.className = "tokname";
+    nm.textContent = t.name;
+    const pos = document.createElement("span");
+    pos.className = "count";
+    pos.textContent = `${t.col}, ${t.row}`;
+    li.append(dot, nm, pos);
+    li.title = "Select and centre on this token";
+    li.addEventListener("click", () => {
+      selectToken(t._id);
+      centreOn(t.col, t.row);
+    });
+    tokenListEl.appendChild(li);
+  }
+  tokenEmptyEl.hidden = tokens.length > 0;
+  const sel = tokenById(selectedTokenId);
+  tokenEditorEl.hidden = !sel;
+  if (!sel) return;
+  // Don't clobber a name the user is in the middle of typing.
+  if (syncName || document.activeElement !== tokenNameEl) tokenNameEl.value = sel.name;
+  const id = inMap(sel.col, sel.row) ? map.terrain[sel.row * map.meta.cols + sel.col] : null;
+  tokenHexEl.textContent = `${sel.col}, ${sel.row}` + (id ? ` · ${nameOf[id] || id}` : "");
+}
+
+function centreOn(col, row) {
+  if (!inMap(col, row)) return;
+  const w = worldOf(col, row);
+  view.offX = canvas.clientWidth / 2 - w.x * view.scale;
+  view.offY = canvas.clientHeight / 2 - w.y * view.scale;
+  scheduleDraw();
+}
+
+// Optimistically rewrite the token list query for the current map, so the
+// map reflects a change at once; Convex rolls it back if the mutation fails.
+function tokenOptimistic(slug, fn) {
+  return store => {
+    const cur = store.getQuery(tokenApi.list, { slug });
+    if (cur !== undefined) store.setQuery(tokenApi.list, { slug }, fn(cur));
+  };
+}
+
+function tokenMutation(name, args, update) {
+  if (!client || !selectedSlug) return Promise.resolve(null);
+  const options = update ? { optimisticUpdate: tokenOptimistic(selectedSlug, update) } : undefined;
+  return client.mutation(tokenApi[name], args, options).catch(err => {
+    showTokenError(cleanError(err));
+    return null;
+  });
+}
+
+function cleanError(err) {
+  const msg = String(err && err.message || err);
+  // Convex wraps server errors in request/stack detail; keep the reason.
+  const m = msg.match(/Uncaught Error: ([^\n]+)/);
+  return m ? m[1].trim() : msg;
+}
+
+function defaultTokenName() {
+  const used = new Set(tokens.map(t => t.name));
+  if (!used.has("Party")) return "Party";
+  let n = 1;
+  while (used.has(`Player ${n}`)) n++;
+  return `Player ${n}`;
+}
+
+// Nearest in-map hex to (col, row) that no token occupies yet, so newly added
+// tokens don't stack invisibly on top of each other.
+function freeHexNear(col, row) {
+  col = Math.min(map.meta.cols - 1, Math.max(0, col));
+  row = Math.min(map.meta.rows - 1, Math.max(0, row));
+  const taken = new Set(tokens.map(t => t.col + "," + t.row));
+  let best = null, bestD = Infinity;
+  for (let r = row - 6; r <= row + 6; r++) {
+    for (let c = col - 6; c <= col + 6; c++) {
+      if (!inMap(c, r) || taken.has(c + "," + r)) continue;
+      const d = hexDistance(col, row, c, r);
+      if (d < bestD) { best = { col: c, row: r }; bestD = d; }
+    }
+  }
+  return best || { col, row };
+}
+
+async function addToken() {
+  if (!map || !client || !selectedSlug) return;
+  const centre = screenToHex(canvas.clientWidth / 2, canvas.clientHeight / 2);
+  const { col, row } = freeHexNear(centre.col, centre.row);
+  showTokenError("");
+  const id = await tokenMutation("add",
+    { slug: selectedSlug, name: defaultTokenName(), col, row });
+  if (!id) return;
+  if (tokenById(id)) selectToken(id, { focusName: true });
+  else pendingTokenSelect = id;
+}
+
+function moveToken(id, col, row) {
+  const t = tokenById(id);
+  if (!t || (t.col === col && t.row === row)) return;
+  showTokenError("");
+  tokenMutation("move", { id, col, row },
+    list => list.map(x => x._id === id ? { ...x, col, row } : x));
+}
+
+function renameToken() {
+  const t = tokenById(selectedTokenId);
+  if (!t) return;
+  const name = tokenNameEl.value.trim();
+  if (!name) {
+    showTokenError("A token needs a name.");
+    tokenNameEl.value = t.name;
+    return;
+  }
+  showTokenError("");
+  if (name === t.name) { tokenNameEl.value = name; return; }
+  const id = t._id;
+  tokenMutation("rename", { id, name },
+    list => list.map(x => x._id === id ? { ...x, name } : x));
+}
+
+function deleteToken() {
+  const id = selectedTokenId;
+  if (!id) return;
+  selectedTokenId = null;
+  showTokenError("");
+  tokenMutation("remove", { id }, list => list.filter(x => x._id !== id));
+  renderTokenPanel();
+  scheduleDraw();
+}
+
+function subscribeTokens(slug) {
+  stopTokenSubscription?.();
+  stopTokenSubscription = client.onUpdate(tokenApi.list, { slug }, list => {
+    if (selectedSlug !== slug) return;
+    applyTokens(list);
+  }, err => { showTokenError(`Token subscription failed: ${err.message}`); });
+}
+
+function clearTokens() {
+  stopTokenSubscription?.();
+  stopTokenSubscription = null;
+  tokens = [];
+  selectedTokenId = null;
+  pendingTokenSelect = null;
+  renderTokenPanel();
+}
+
 // ---------------------------------------------------------------- UI updates
 
 function updateInfo() {
@@ -842,8 +1158,10 @@ function loadMap(slug) {
     pins = [];
     hover = null;
     focusTerrain = null;
+    clearTokens();
     scheduleDraw();
   }
+  if (switched || !stopTokenSubscription) subscribeTokens(slug);
   mapInfo.textContent = "Loading map…";
   stopMapSubscription = client.onUpdate(api.get, { slug }, data => {
     if (selectedSlug !== slug) return;
@@ -863,6 +1181,7 @@ function applyMap(data) {
     hover = null;
     legendEl.innerHTML = "";
     mapInfo.textContent = "Map no longer exists.";
+    renderTokenPanel();
     updateHexInfo();
     updateMeasureInfo();
     scheduleDraw();
@@ -883,6 +1202,7 @@ function applyMap(data) {
   updateHexInfo();
   buildLegend();
   updateInfo();
+  renderTokenPanel();
   for (const el of legendEl.children) {
     el.classList.toggle("active", el.dataset.id === focusTerrain);
   }
@@ -938,23 +1258,35 @@ canvas.addEventListener("wheel", (e) => {
 
 canvas.addEventListener("pointerdown", (e) => {
   try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* synthetic pointer */ }
-  dragState = { x: e.clientX, y: e.clientY, offX: view.offX, offY: view.offY, moved: false };
-  canvas.classList.add("dragging");
+  const rect = canvas.getBoundingClientRect();
+  const px = e.clientX - rect.left, py = e.clientY - rect.top;
+  // Grabbing a token drags the token; anywhere else pans the map.
+  const token = e.button === 0 ? tokenAt(px, py) : null;
+  dragState = { x: e.clientX, y: e.clientY, offX: view.offX, offY: view.offY, moved: false,
+                tokenId: token ? token._id : null, px, py };
+  canvas.classList.add(token ? "dragging-token" : "dragging");
 });
 
 canvas.addEventListener("pointermove", (e) => {
   const rect = canvas.getBoundingClientRect();
+  const px = e.clientX - rect.left, py = e.clientY - rect.top;
   if (dragState) {
     const dx = e.clientX - dragState.x;
     const dy = e.clientY - dragState.y;
     if (Math.abs(dx) + Math.abs(dy) > 3) dragState.moved = true;
-    if (dragState.moved) {
+    if (dragState.moved && dragState.tokenId) {
+      dragState.px = px;
+      dragState.py = py;
+      scheduleDraw();
+    } else if (dragState.moved) {
       view.offX = dragState.offX + dx;
       view.offY = dragState.offY + dy;
       scheduleDraw();
     }
+  } else {
+    canvas.classList.toggle("over-token", !!tokenAt(px, py));
   }
-  const h = screenToHex(e.clientX - rect.left, e.clientY - rect.top);
+  const h = screenToHex(px, py);
   if (!hover || hover.col !== h.col || hover.row !== h.row) {
     hover = h;
     updateHexInfo();
@@ -963,21 +1295,45 @@ canvas.addEventListener("pointermove", (e) => {
 });
 
 canvas.addEventListener("pointerup", (e) => {
-  canvas.classList.remove("dragging");
-  const wasClick = dragState && !dragState.moved;
+  canvas.classList.remove("dragging", "dragging-token");
+  const drag = dragState;
   dragState = null;
-  if (!wasClick) return;
+  if (!drag) return;
   const rect = canvas.getBoundingClientRect();
   const h = screenToHex(e.clientX - rect.left, e.clientY - rect.top);
-  if (measureToggle.checked && inMap(h.col, h.row)) {
-    pins.push(h);
-    updateMeasureInfo();
-    updateHexInfo();
-    scheduleDraw();
+  if (drag.tokenId) {
+    const token = tokenById(drag.tokenId);
+    if (drag.moved) {
+      // Snap to the hex under the pointer; a drop off the map is discarded
+      // and the token springs back to where it was.
+      if (inMap(h.col, h.row)) moveToken(drag.tokenId, h.col, h.row);
+      scheduleDraw();
+      return;
+    }
+    selectToken(drag.tokenId);
+    if (token && measureToggle.checked) addPin({ col: token.col, row: token.row });
+    return;
   }
+  if (drag.moved) return;
+  if (selectedTokenId) selectToken(null);
+  if (measureToggle.checked && inMap(h.col, h.row)) addPin(h);
 });
 
+canvas.addEventListener("pointercancel", () => {
+  canvas.classList.remove("dragging", "dragging-token");
+  dragState = null;
+  scheduleDraw();
+});
+
+function addPin(h) {
+  pins.push(h);
+  updateMeasureInfo();
+  updateHexInfo();
+  scheduleDraw();
+}
+
 canvas.addEventListener("pointerleave", () => {
+  canvas.classList.remove("over-token");
   hover = null;
   updateHexInfo();
   scheduleDraw();
@@ -996,6 +1352,19 @@ document.getElementById("zoomOut").addEventListener("click", () => {
 });
 document.getElementById("fitBtn").addEventListener("click", fitView);
 document.getElementById("clearPins").addEventListener("click", clearPins);
+addTokenBtn.addEventListener("click", addToken);
+document.getElementById("tokenDelete").addEventListener("click", deleteToken);
+tokenNameEl.addEventListener("change", renameToken);
+tokenNameEl.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    tokenNameEl.blur();
+  } else if (e.key === "Escape") {
+    const t = tokenById(selectedTokenId);
+    if (t) tokenNameEl.value = t.name;
+    showTokenError("");
+    tokenNameEl.blur();
+  }
+});
 
 mapSelect.addEventListener("change", () => loadMap(mapSelect.value));
 
@@ -1039,6 +1408,10 @@ window.addEventListener("keydown", (e) => {
     measureToggle.dispatchEvent(new Event("change"));
   } else if (e.key === "Escape") {
     clearPins();
+    if (selectedTokenId) selectToken(null);
+  } else if ((e.key === "Delete" || e.key === "Backspace") && selectedTokenId) {
+    e.preventDefault();
+    deleteToken();
   }
 });
 
@@ -1047,6 +1420,7 @@ window.addEventListener("resize", scheduleDraw);
 // ---------------------------------------------------------------- init
 mapSelect.disabled = true;
 fileInput.disabled = !client;
+addTokenBtn.disabled = true;
 if (!client) {
   mapInfo.textContent = "Set VITE_CONVEX_URL in .env.local to connect to Convex.";
 } else {
@@ -1061,6 +1435,7 @@ if (!client) {
       if (next !== selectedSlug) loadMap(next);
     } else {
       stopMapSubscription?.();
+      clearTokens();
       selectedSlug = null;
       applyMap(null);
       mapInfo.textContent = "No maps yet — run npm run maps:import or Open a map JSON.";
