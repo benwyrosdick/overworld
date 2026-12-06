@@ -48,6 +48,25 @@ The legacy `maps/bundle.js` is no longer loaded by the viewer.
 This is a shared-map backend; its mutations currently have no user ownership
 model. Authentication and per-map permissions can be added with edit mode.
 
+## Tokens
+
+Tokens mark where a player or the party is. **+ Token** places one at the
+centre of the view (on the nearest free hex) named "Party", then "Player 1",
+"Player 2"… Drag a token to move it; it snaps to the hex under the pointer,
+and drops off the map are discarded. Click a token (or its entry in the
+sidebar) to select it, rename it in the sidebar, or delete it with
+**Delete token** / <kbd>Del</kbd>.
+
+Tokens live in their own `tokens` table (`{ slug, name, col, row }`, indexed
+by map slug), so moving one never rewrites the map document:
+
+- `tokens:list` subscribes to a map's tokens.
+- `tokens:add`, `tokens:move`, `tokens:rename`, `tokens:remove` validate the
+  hex against the map's dimensions and reject empty names server-side.
+
+The viewer applies token changes optimistically, so they show at once and
+roll back if the server rejects them.
+
 ## Verify live updates
 
 Open the same map in two browser windows, then run:

@@ -25,4 +25,12 @@ export default defineSchema({
     slug: v.string(),
     data: mapData,
   }).index("by_slug", ["slug"]),
+  // Player/party markers. Kept out of the map document so moving a token
+  // doesn't rewrite the whole map or race map-editing mutations.
+  tokens: defineTable({
+    slug: v.string(),
+    name: v.string(),
+    col: v.number(),
+    row: v.number(),
+  }).index("by_slug", ["slug"]),
 });

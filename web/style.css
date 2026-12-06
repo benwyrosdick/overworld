@@ -106,6 +106,8 @@ canvas {
 }
 canvas.dragging { cursor: grabbing; }
 canvas.measuring { cursor: crosshair; }
+canvas.over-token { cursor: pointer; }
+canvas.dragging-token { cursor: grabbing; }
 
 aside {
   width: 290px;
@@ -157,3 +159,47 @@ h2 {
 #measureInfo li { margin: 2px 0; }
 #measureInfo p { margin: 8px 0 0; }
 .help p { margin: 0; }
+
+#tokenList { list-style: none; margin: 0 0 8px; padding: 0; }
+#tokenList li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+#tokenList li:hover { background: var(--panel2); }
+#tokenList li.active { outline: 1px solid var(--accent); }
+#tokenList .tokname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tokdot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  flex: none;
+}
+
+#tokenEditor {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--panel2);
+}
+.field { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.field input {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font: inherit;
+}
+.field input:focus { outline: none; border-color: var(--accent); }
+.actions { display: flex; justify-content: flex-end; }
+button.danger:hover { border-color: #ff6b6b; color: #ffb3b3; }
+.error { color: #ff8a8a; margin-bottom: 8px; }
+button:disabled { opacity: 0.5; cursor: default; }

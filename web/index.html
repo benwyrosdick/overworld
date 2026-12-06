@@ -20,6 +20,7 @@
     <input type="checkbox" id="measureToggle"> Measure <kbd>M</kbd>
   </label>
   <button id="clearPins" title="Clear measurement pins (Esc)">Clear pins</button>
+  <button id="addToken" title="Place a token at the centre of the view">+ Token</button>
 </header>
 <main>
   <div id="canvasWrap"><canvas id="map"></canvas></div>
@@ -33,12 +34,25 @@
       <div id="hexInfo" class="muted">—</div>
     </section>
     <section>
+      <h2>Tokens</h2>
+      <ul id="tokenList"></ul>
+      <div id="tokenEmpty" class="muted">No tokens. Click <b>+ Token</b> to place one.</div>
+      <div id="tokenEditor" hidden>
+        <label class="field">Name
+          <input id="tokenName" type="text" maxlength="40" autocomplete="off" spellcheck="false">
+        </label>
+        <div class="field">Hex <span id="tokenHex" class="muted"></span></div>
+        <div id="tokenError" class="error" hidden></div>
+        <div class="actions"><button id="tokenDelete" class="danger" title="Delete the selected token (Del)">Delete token</button></div>
+      </div>
+    </section>
+    <section>
       <h2>Measurement</h2>
       <div id="measureInfo" class="muted">Enable <b>Measure</b>, then click hexes to pin a route.</div>
     </section>
     <section class="help">
       <h2>Controls</h2>
-      <p class="muted">Drag to pan · wheel to zoom · <b>M</b> toggles Measure · click hexes to pin a route · <kbd>Esc</kbd> clears pins · <kbd>0</kbd> fits the map · click a legend entry to isolate that terrain</p>
+      <p class="muted">Drag to pan · wheel to zoom · drag a token to move it, click it to rename · <kbd>Del</kbd> deletes the selected token · <b>M</b> toggles Measure · click hexes to pin a route · <kbd>Esc</kbd> clears pins · <kbd>0</kbd> fits the map · click a legend entry to isolate that terrain</p>
     </section>
   </aside>
 </main>
