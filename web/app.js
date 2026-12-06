@@ -76,15 +76,43 @@ function fmt(n) {
   return (Math.round(n * 10) / 10).toLocaleString();
 }
 
-let atlas = null;        // offscreen raster of the whole map (see buildAtlas)
-const ATLAS_SCALE = 12;  // atlas pixels per world unit
-
 // ---------------------------------------------------------------- drawing
 
 function scheduleDraw() {
   if (drawQueued) return;
   drawQueued = true;
   requestAnimationFrame(() => { drawQueued = false; draw(); });
+}
+
+let terrainCache = null;
+
+function cachedTerrain() {
+  if (terrainCache && terrainCache.map === map &&
+      terrainCache.focus === focusTerrain) return terrainCache;
+  const worldW = SQ3 * (map.meta.cols + 0.5);
+  const worldH = 1.5 * (map.meta.rows - 1) + 2;
+  // Bound both memory and texture dimensions; request CPU backing rather
+  // than depending on a large GPU-backed offscreen surface.
+  const scale = Math.min(8, 2048 / Math.max(worldW, worldH));
+  const image = document.createElement("canvas");
+  image.width = Math.ceil(worldW * scale);
+  image.height = Math.ceil(worldH * scale);
+  const g = image.getContext("2d", { willReadFrequently: true });
+  if (!g) return null;
+  const camera = { scale, offX: SQ3 * scale / 2, offY: scale };
+  drawTerrain(g, camera, image.width, image.height);
+  if (g.isContextLost && g.isContextLost()) return null;
+  // Validate actual pixels before selecting the raster rendering path.
+  if (!g.getImageData(Math.floor(camera.offX), Math.floor(camera.offY), 1, 1).data[3]) {
+    return null;
+  }
+  const cache = { map, focus: focusTerrain, image, scale };
+  image.addEventListener("contextlost", () => {
+    if (terrainCache === cache) terrainCache = null;
+    scheduleDraw();
+  });
+  terrainCache = cache;
+  return cache;
 }
 
 function draw() {
@@ -100,19 +128,22 @@ function draw() {
   ctx.fillRect(0, 0, W, H);
   if (!map) return;
 
-  // Zoomed out past atlas resolution: blit the pre-rendered raster.
-  if (atlas && view.scale <= ATLAS_SCALE) {
-    const bs = view.scale;
-    ctx.drawImage(atlas,
-      view.offX - SQ3 * 0.5 * bs, view.offY - bs,
-      atlas.width * bs / ATLAS_SCALE, atlas.height * bs / ATLAS_SCALE);
-    drawRoads();
-    drawCities();
-    drawHover();
-    drawPins();
-    return;
+  const cached = view.scale <= 12 ? cachedTerrain() : null;
+  if (cached) {
+    ctx.drawImage(cached.image,
+      view.offX - SQ3 * view.scale / 2, view.offY - view.scale,
+      cached.image.width * view.scale / cached.scale,
+      cached.image.height * view.scale / cached.scale);
+  } else {
+    drawTerrain(ctx, view, W, H);
   }
+  drawRoads();
+  drawCities();
+  drawHover();
+  drawPins();
+}
 
+function drawTerrain(ctx, view, W, H) {
   const s = view.scale, cols = map.meta.cols, rows = map.meta.rows;
   const terrain = map.terrain;
 
@@ -153,10 +184,6 @@ function draw() {
   if (!focusTerrain) strokeTerrainEdges(ctx, s, view.offX, view.offY, r0, r1);
   drawGlyphLayer(ctx, s, view.offX, view.offY, r0, r1);
 
-  drawRoads();
-  drawCities();
-  drawHover();
-  drawPins();
 }
 
 function addHexPath(p, cx, cy, s) {
@@ -165,45 +192,6 @@ function addHexPath(p, cx, cy, s) {
     p.lineTo(cx + CORNER_X[k] * s, cy + CORNER_Y[k] * s);
   }
   p.closePath();
-}
-
-// Pre-render the whole map once into an offscreen canvas so zoomed-out
-// views cost a single drawImage instead of tens of thousands of paths.
-function buildAtlas() {
-  atlas = null;
-  if (!map) return;
-  const A = ATLAS_SCALE;
-  const cols = map.meta.cols, rows = map.meta.rows;
-  const cv = document.createElement("canvas");
-  cv.width = Math.ceil(SQ3 * (cols + 0.5) * A);
-  cv.height = Math.ceil((1.5 * (rows - 1) + 2) * A);
-  const c = cv.getContext("2d");
-  c.fillStyle = "#0a0f18";
-  c.fillRect(0, 0, cv.width, cv.height);
-  const ox = SQ3 * 0.5 * A;  // world x = -SQ3/2 lands on atlas x = 0
-  const paths = new Map();
-  for (let r = 0; r < rows; r++) {
-    const half = 0.5 * (r & 1);
-    const cy = 1.5 * r * A + A;
-    for (let col = 0; col < cols; col++) {
-      const id = map.terrain[r * cols + col];
-      const key = id + "|" + mottleLevel(col, r);
-      let p = paths.get(key);
-      if (!p) { p = new Path2D(); paths.set(key, p); }
-      addHexPath(p, SQ3 * (col + half) * A + ox, cy, A);
-    }
-  }
-  for (const [key, p] of paths) {
-    const bar = key.lastIndexOf("|");
-    const id = key.slice(0, bar);
-    c.globalAlpha = focusTerrain && id !== focusTerrain ? 0.15 : 1;
-    c.fillStyle = fillShade(id, Number(key.slice(bar + 1)));
-    c.fill(p);
-  }
-  c.globalAlpha = 1;
-  if (!focusTerrain) strokeTerrainEdges(c, A, ox, A, 0, rows - 1);
-  drawGlyphLayer(c, A, ox, A, 0, rows - 1);
-  atlas = cv;
 }
 
 function drawHover() {
@@ -475,7 +463,10 @@ function drawGlyphLayer(c, s, offX, offY, r0, r1) {
   for (let r = r0; r <= r1; r++) {
     const half = 0.5 * (r & 1);
     const cy = 1.5 * r * s + offY;
-    for (let col = 0; col < cols; col++) {
+    const width = c === ctx ? canvas.clientWidth : c.canvas.width;
+    const c0 = Math.max(0, Math.floor(-offX / (SQ3 * s) - half) - 1);
+    const c1 = Math.min(cols - 1, Math.ceil((width - offX) / (SQ3 * s) - half) + 1);
+    for (let col = c0; col <= c1; col++) {
       const id = terrain[r * cols + col];
       const def = defOf[id];
       if (!def || !GLYPH_COUNTS[glyphKindOf(def)]) continue;
@@ -812,7 +803,6 @@ function buildLegend() {
       for (const el of legendEl.children) {
         el.classList.toggle("active", el.dataset.id === focusTerrain);
       }
-      buildAtlas();
       scheduleDraw();
     });
     legendEl.appendChild(li);
@@ -847,7 +837,6 @@ function loadMap(slug) {
   pins = [];
   focusTerrain = null;
   hover = null;
-  buildAtlas();
   updateMeasureInfo();
   updateHexInfo();
   buildLegend();
@@ -869,8 +858,16 @@ function fitView() {
   scheduleDraw();
 }
 
+// Zoom-out floor: keep the whole map at least ~240px wide so terrain never
+// blits down to an invisible speck while screen-space overlays remain.
+function minScale() {
+  if (!map) return 0.05;
+  const worldW = SQ3 * (map.meta.cols + 0.5);
+  return Math.max(0.05, 240 / worldW);
+}
+
 function zoomAt(mx, my, f) {
-  const ns = Math.min(80, Math.max(0.05, view.scale * f));
+  const ns = Math.min(80, Math.max(minScale(), view.scale * f));
   const af = ns / view.scale;
   if (af === 1) return;
   view.offX = mx - (mx - view.offX) * af;
