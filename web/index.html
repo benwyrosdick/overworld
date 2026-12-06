@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overworld Atlas</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Overworld Atlas</h1>
+  <select id="mapSelect" title="Choose a map"></select>
+  <label class="filebtn" title="Load a map JSON file">Open…<input type="file" id="fileInput" accept=".json,application/json"></label>
+  <span id="mapInfo" class="muted"></span>
+  <span class="spacer"></span>
+  <button id="zoomIn" title="Zoom in (+)">+</button>
+  <button id="zoomOut" title="Zoom out (−)">−</button>
+  <button id="fitBtn" title="Fit map to window (0)">Fit</button>
+  <label class="toggle" title="Toggle measurement mode (M)">
+    <input type="checkbox" id="measureToggle"> Measure <kbd>M</kbd>
+  </label>
+  <button id="clearPins" title="Clear measurement pins (Esc)">Clear pins</button>
+</header>
+<main>
+  <div id="canvasWrap"><canvas id="map"></canvas></div>
+  <aside>
+    <section>
+      <h2>Terrain</h2>
+      <ul id="legend"></ul>
+    </section>
+    <section>
+      <h2>Hex under cursor</h2>
+      <div id="hexInfo" class="muted">—</div>
+    </section>
+    <section>
+      <h2>Measurement</h2>
+      <div id="measureInfo" class="muted">Enable <b>Measure</b>, then click hexes to pin a route.</div>
+    </section>
+    <section class="help">
+      <h2>Controls</h2>
+      <p class="muted">Drag to pan · wheel to zoom · <b>M</b> toggles Measure · click hexes to pin a route · <kbd>Esc</kbd> clears pins · <kbd>0</kbd> fits the map · click a legend entry to isolate that terrain</p>
+    </section>
+  </aside>
+</main>
+<script src="../maps/bundle.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
