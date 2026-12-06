@@ -313,12 +313,28 @@ function edgeColorOf(h1, h2) {
   return col;
 }
 
-function mixHex(h1, h2) {
+function mixHex(h1, h2, t = 0.5) {
   const a = parseInt(h1.slice(1), 16), b = parseInt(h2.slice(1), 16);
-  const r = (((a >> 16) & 255) + ((b >> 16) & 255)) >> 1;
-  const g = (((a >> 8) & 255) + ((b >> 8) & 255)) >> 1;
-  const bl = ((a & 255) + (b & 255)) >> 1;
+  const r = (((a >> 16) & 255) * t + ((b >> 16) & 255) * (1 - t)) | 0;
+  const g = (((a >> 8) & 255) * t + ((b >> 8) & 255) * (1 - t)) | 0;
+  const bl = ((a & 255) * t + (b & 255) * (1 - t)) | 0;
   return "#" + ((1 << 24) + (r << 16) + (g << 8) + bl).toString(16).slice(1);
+}
+
+function darkenHex(h, amt) {
+  const n = parseInt(h.slice(1), 16);
+  let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  if (amt >= 0) {
+    r += (255 - r) * amt;
+    g += (255 - g) * amt;
+    b += (255 - b) * amt;
+  } else {
+    r *= 1 + amt;
+    g *= 1 + amt;
+    b *= 1 + amt;
+  }
+  return "#" + ((1 << 24) | ((r | 0) << 16) | ((g | 0) << 8) | (b | 0))
+    .toString(16).slice(1);
 }
 
 function ih2(x, y) {
@@ -596,33 +612,100 @@ function drawGlyph(c, kind, x, y, sz, colr, rng) {
 
 // ---------------------------------------------------------------- cities & roads
 
+// Roads read as part of the map, not as a line laid over it: each hex the
+// road crosses gets a compacted-earth band tinted from that hex's terrain,
+// broken by perpendicular seam ticks so the way looks like stylized tiles.
+const DIRT = "#b7a077";
+
+function roadTint(id) {
+  const def = defOf[id];
+  if (!def) return { fill: "#8a7048", seam: "#57452c" };
+  if (!def._road) {
+    const fill = darkenHex(mixHex(def.color, DIRT, 0.45), -0.15);
+    def._road = { fill, seam: darkenHex(fill, -0.45) };
+  }
+  return def._road;
+}
+
 function drawRoads() {
   if (!map || !map.roads || !map.roads.length) return;
   const s = view.scale;
-  ctx.lineJoin = "round";
-  ctx.lineCap = "round";
+  const cols = map.meta.cols, terrain = map.terrain;
+  const hatches = new Map();  // terrain id -> Path2D of edge hatch ticks
+  const hw = 0.22 * s;        // band half-width
+  const tick = 0.09 * s;      // hatch length past the band edge
+
   for (const path of map.roads) {
     if (path.length < 2) continue;
-    const pts = [];
-    for (const cell of path) {
+    const pts = path.map(cell => {
       const w = worldOf(cell[0], cell[1]);
-      pts.push([w.x * s + view.offX, w.y * s + view.offY]);
+      return [w.x * s + view.offX, w.y * s + view.offY];
+    });
+    for (let i = 0; i < pts.length; i++) {
+      const id = terrain[path[i][1] * cols + path[i][0]];
+      // same mottle levels as the terrain, so the road blends like a wash
+      const fill = shade(roadTint(id).fill,
+                        SHADE_AMTS[mottleLevel(path[i][0], path[i][1])] * 0.5);
+      const [ax, ay] = pts[i];
+      // joint disc: keeps corners rounded where the band kinks
+      ctx.beginPath();
+      ctx.arc(ax, ay, hw, 0, Math.PI * 2);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      if (i < pts.length - 1) {
+        const [bx, by] = pts[i + 1];
+        let dx = bx - ax, dy = by - ay;
+        const len = Math.hypot(dx, dy) || 1;
+        dx /= len; dy /= len;
+        const nx = -dy, ny = dx;  // unit normal across the band
+        // Split each segment at its midpoint: for adjacent hexes that is
+        // exactly their shared border, so a tint change lands on the tile
+        // edge between the two terrains instead of at a hex centre.
+        const mx = (ax + bx) / 2, my = (ay + by) / 2;
+        bandQuad(ax, ay, mx, my, nx, ny, hw, fill);
+        const nid = terrain[path[i + 1][1] * cols + path[i + 1][0]];
+        // always draw the second half so the band stays contiguous; its
+        // fill only differs when the terrain changes at this border
+        bandQuad(mx, my, bx, by, nx, ny, hw,
+                 nid === id ? fill
+                   : shade(roadTint(nid).fill,
+                           SHADE_AMTS[mottleLevel(path[i + 1][0],
+                                                  path[i + 1][1])] * 0.5));
+        // hatched border: short ticks sticking out past each edge
+        const count = Math.max(1, Math.round(len / (0.28 * s)));
+        for (let k = 0; k < count; k++) {
+          const t = (k + 0.5) / count;
+          const px = ax + (bx - ax) * t, py = ay + (by - ay) * t;
+          const hid = t < 0.5 ? id : (nid !== id ? nid : id);
+          let p = hatches.get(hid);
+          if (!p) { p = new Path2D(); hatches.set(hid, p); }
+          p.moveTo(px + nx * hw * 0.8, py + ny * hw * 0.8);
+          p.lineTo(px + nx * (hw + tick), py + ny * (hw + tick));
+          p.moveTo(px - nx * hw * 0.8, py - ny * hw * 0.8);
+          p.lineTo(px - nx * (hw + tick), py - ny * (hw + tick));
+        }
+      }
     }
-    ctx.beginPath();
-    ctx.moveTo(pts[0][0], pts[0][1]);
-    for (let i = 1; i < pts.length - 1; i++) {
-      const mx = (pts[i][0] + pts[i + 1][0]) / 2;
-      const my = (pts[i][1] + pts[i + 1][1]) / 2;
-      ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
-    }
-    ctx.lineTo(pts[pts.length - 1][0], pts[pts.length - 1][1]);
-    ctx.strokeStyle = "rgba(40, 32, 20, 0.35)";
-    ctx.lineWidth = 2.6;
-    ctx.stroke();
-    ctx.strokeStyle = "rgba(238, 226, 196, 0.9)";
-    ctx.lineWidth = 1.3;
-    ctx.stroke();
   }
+
+  ctx.globalAlpha = 0.65;
+  ctx.lineWidth = Math.max(1, s * 0.06);
+  for (const [hid, p] of hatches) {
+    ctx.strokeStyle = roadTint(hid).seam;
+    ctx.stroke(p);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function bandQuad(ax, ay, bx, by, nx, ny, hw, fill) {
+  ctx.beginPath();
+  ctx.moveTo(ax + nx * hw, ay + ny * hw);
+  ctx.lineTo(bx + nx * hw, by + ny * hw);
+  ctx.lineTo(bx - nx * hw, by - ny * hw);
+  ctx.lineTo(ax - nx * hw, ay - ny * hw);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
 }
 
 function drawCities() {
