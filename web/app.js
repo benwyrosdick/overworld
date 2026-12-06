@@ -77,7 +77,7 @@ function fmt(n) {
 }
 
 let atlas = null;        // offscreen raster of the whole map (see buildAtlas)
-const ATLAS_SCALE = 8;   // atlas pixels per world unit
+const ATLAS_SCALE = 12;  // atlas pixels per world unit
 
 // ---------------------------------------------------------------- drawing
 
@@ -122,7 +122,8 @@ function draw() {
   const r0 = Math.max(0, Math.floor(wy0 / 1.5) - 1);
   const r1 = Math.min(rows - 1, Math.ceil(wy1 / 1.5) + 1);
 
-  // Batch hexes by terrain into Path2D objects, one fill per terrain.
+  // Batch hexes by (terrain, mottle level) into Path2D objects: the per-hex
+  // tint jitter gives a hand-painted feel while keeping the fill count low.
   const paths = new Map();
   for (let r = r0; r <= r1; r++) {
     const half = 0.5 * (r & 1);
@@ -131,24 +132,26 @@ function draw() {
     const c1 = Math.min(cols - 1, Math.ceil(wx1 / SQ3 - half) + 1);
     for (let c = c0; c <= c1; c++) {
       const id = terrain[r * cols + c];
-      let p = paths.get(id);
-      if (!p) { p = new Path2D(); paths.set(id, p); }
+      const key = id + "|" + mottleLevel(c, r);
+      let p = paths.get(key);
+      if (!p) { p = new Path2D(); paths.set(key, p); }
       addHexPath(p, SQ3 * (c + half) * s + view.offX, cy, s);
     }
   }
 
-  const showBorders = s >= 2.5;
-  for (const [id, p] of paths) {
+  for (const [key, p] of paths) {
+    const bar = key.lastIndexOf("|");
+    const id = key.slice(0, bar);
     ctx.globalAlpha = focusTerrain && id !== focusTerrain ? 0.15 : 1;
-    ctx.fillStyle = fillStyleFor(ctx, id);
+    ctx.fillStyle = fillShade(id, Number(key.slice(bar + 1)));
     ctx.fill(p);
-    if (showBorders) {
-      ctx.strokeStyle = "rgba(8, 12, 20, 0.35)";
-      ctx.lineWidth = 1;
-      ctx.stroke(p);
-    }
   }
   ctx.globalAlpha = 1;
+
+  // Ink only the seams where terrain changes (not the hex grid itself),
+  // then scatter the hand-drawn glyphs on top so regions blend together.
+  if (!focusTerrain) strokeTerrainEdges(ctx, s, view.offX, view.offY, r0, r1);
+  drawGlyphLayer(ctx, s, view.offX, view.offY, r0, r1);
 
   drawRoads();
   drawCities();
@@ -184,20 +187,22 @@ function buildAtlas() {
     const cy = 1.5 * r * A + A;
     for (let col = 0; col < cols; col++) {
       const id = map.terrain[r * cols + col];
-      let p = paths.get(id);
-      if (!p) { p = new Path2D(); paths.set(id, p); }
+      const key = id + "|" + mottleLevel(col, r);
+      let p = paths.get(key);
+      if (!p) { p = new Path2D(); paths.set(key, p); }
       addHexPath(p, SQ3 * (col + half) * A + ox, cy, A);
     }
   }
-  for (const [id, p] of paths) {
+  for (const [key, p] of paths) {
+    const bar = key.lastIndexOf("|");
+    const id = key.slice(0, bar);
     c.globalAlpha = focusTerrain && id !== focusTerrain ? 0.15 : 1;
-    c.fillStyle = fillStyleFor(c, id);
+    c.fillStyle = fillShade(id, Number(key.slice(bar + 1)));
     c.fill(p);
-    c.strokeStyle = "rgba(8, 12, 20, 0.35)";
-    c.lineWidth = 1;
-    c.stroke(p);
   }
   c.globalAlpha = 1;
+  if (!focusTerrain) strokeTerrainEdges(c, A, ox, A, 0, rows - 1);
+  drawGlyphLayer(c, A, ox, A, 0, rows - 1);
   atlas = cv;
 }
 
@@ -284,60 +289,309 @@ function shade(hexColor, amt) {
   return `rgb(${r | 0}, ${g | 0}, ${b | 0})`;
 }
 
-function motifColor(hexColor) {
-  const n = parseInt(hexColor.slice(1), 16);
-  const lum = (0.299 * ((n >> 16) & 255) +
-               0.587 * ((n >> 8) & 255) +
-               0.114 * (n & 255)) / 255;
-  return shade(hexColor, lum > 0.45 ? -0.3 : 0.32);
-}
+// ------------------------------------------------------------ hand-drawn texture
+// Forgotten-Realms style: instead of flat tiles, every hex gets a slightly
+// mottled base tint plus a few small inked glyphs (conifers, ridges, wave
+// arcs, grass tufts...) scattered inside it, and only the seams where the
+// terrain *changes* are outlined — so grouped hexes blend into one organic
+// region instead of reading as a grid.
 
-// One repeating 8px tile per texture kind: stipple dots, hatch chevrons,
-// wave lines, or sparse dashes, drawn over the terrain's base color.
-function makePattern(c, def) {
-  const T = 8;
-  const cv = document.createElement("canvas");
-  cv.width = T;
-  cv.height = T;
-  const g = cv.getContext("2d");
-  g.fillStyle = def.color;
-  g.fillRect(0, 0, T, T);
-  const motif = motifColor(def.color);
-  g.fillStyle = motif;
-  g.strokeStyle = motif;
-  g.lineWidth = 1;
-  switch (def.texture) {
-    case "stipple":
-      g.fillRect(1, 1, 1.5, 1.5);
-      g.fillRect(5, 4, 1.5, 1.5);
-      g.fillRect(3, 6, 1, 1);
-      break;
-    case "hatch":
-      g.beginPath();
-      g.moveTo(1, 6);
-      g.lineTo(4, 3);
-      g.lineTo(7, 6);
-      g.stroke();
-      break;
-    case "wave":
-      g.fillRect(0, 2, T, 1);
-      g.fillRect(0, 6, T, 1);
-      break;
-    case "dash":
-      g.fillRect(1, 2, 3, 1);
-      g.fillRect(5, 6, 3, 1);
-      break;
+// Five tint levels per terrain, chosen per hex by a stable hash.
+const SHADE_AMTS = [-0.08, -0.035, 0.0, 0.045, 0.09];
+const EDGE_ALPHA = 0.5;
+const edgeColorCache = new Map();
+
+// Border ink for a seam between two terrains: a darkened mix of their colors,
+// so each region's outline reads as a deep version of its own palette.
+function edgeColorOf(h1, h2) {
+  const key = h1 < h2 ? h1 + "|" + h2 : h2 + "|" + h1;
+  let col = edgeColorCache.get(key);
+  if (col === undefined) {
+    col = shade(mixHex(h1, h2), -0.5);
+    edgeColorCache.set(key, col);
   }
-  return c.createPattern(cv, "repeat");
+  return col;
 }
 
-function fillStyleFor(c, id) {
+function mixHex(h1, h2) {
+  const a = parseInt(h1.slice(1), 16), b = parseInt(h2.slice(1), 16);
+  const r = (((a >> 16) & 255) + ((b >> 16) & 255)) >> 1;
+  const g = (((a >> 8) & 255) + ((b >> 8) & 255)) >> 1;
+  const bl = ((a & 255) + (b & 255)) >> 1;
+  return "#" + ((1 << 24) + (r << 16) + (g << 8) + bl).toString(16).slice(1);
+}
+
+function ih2(x, y) {
+  let n = Math.imul(x, 374761393) ^ Math.imul(y, 668265263);
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
+// Smooth value noise, so the tint mottling forms soft washes instead of a grid.
+function vnoise2(x, y) {
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const fx = x - ix, fy = y - iy;
+  const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+  const h00 = ih2(ix, iy), h10 = ih2(ix + 1, iy);
+  const h01 = ih2(ix, iy + 1), h11 = ih2(ix + 1, iy + 1);
+  const a = h00 + (h10 - h00) * sx;
+  const b = h01 + (h11 - h01) * sx;
+  return a + (b - a) * sy;
+}
+
+function mottleLevel(col, row) {
+  const n = vnoise2(col * 0.16, row * 0.16) * 0.6 +
+            vnoise2(col * 0.42 + 91.7, row * 0.42 + 17.3) * 0.4;
+  return Math.min(SHADE_AMTS.length - 1, (n * SHADE_AMTS.length) | 0);
+}
+
+// Deterministic per-hex PRNG (mulberry32) so glyphs never shimmer between frames.
+function hexRng(col, row) {
+  let a = (Math.imul(col + 0x1a2c3d, 0x7feb352d) ^
+           Math.imul(row + 0x4b5c6d, 0x846ca68b)) | 0;
+  return function () {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Glyphs scattered per hex, by texture kind.
+const GLYPH_COUNTS = {
+  trees: 4, jungle: 5, conifers: 3, ridges: 3, bumps: 2,
+  waves: 3, grass: 3, tufts: 2, dunes: 3, frost: 2, reeds: 3,
+};
+
+// Stable terrain ids -> glyph kinds; also rescues maps saved by older
+// generate.py runs whose texture names no longer exist.
+const KIND_BY_ID = {
+  ocean_deep: "waves", ocean: "waves", sea_shallow: "waves",
+  coast: "waves", swamp: "reeds", jungle: "jungle", forest: "trees",
+  plains: "grass", savanna: "tufts", desert: "dunes", taiga: "conifers",
+  tundra: "frost", hills: "bumps", mountains: "ridges",
+};
+
+function glyphKindOf(def) {
+  if (def._kind === undefined) {
+    def._kind = GLYPH_COUNTS[def.texture] ? def.texture
+      : (KIND_BY_ID[def.id] || "dots");
+  }
+  return def._kind;
+}
+
+function fillShade(id, lvl) {
   const def = defOf[id];
   if (!def) return "#e05577";
-  if (!def.texture || def.texture === "none") return def.color;
-  const key = c === ctx ? "patMain" : "patAtlas";
-  if (!def[key]) def[key] = makePattern(c, def);
-  return def[key];
+  if (!def.shades) {
+    def.shades = SHADE_AMTS.map(a => shade(def.color, a));
+  }
+  return def.shades[lvl];
+}
+
+// Collect the shared edges of hex pairs whose terrain differs (E, SE and SW
+// are checked per hex, so every seam is inked exactly once), grouped by the
+// pair of terrains it borders.
+function collectTerrainEdges(s, offX, offY, r0, r1) {
+  const groups = new Map();
+  const cols = map.meta.cols, rows = map.meta.rows;
+  const terrain = map.terrain;
+  for (let r = r0; r <= r1; r++) {
+    const odd = r & 1;
+    const seC = odd ? 1 : 0, swC = odd ? 0 : -1;
+    const cy = 1.5 * r * s + offY;
+    for (let c = 0; c < cols; c++) {
+      const id = terrain[r * cols + c];
+      const cx = SQ3 * (c + 0.5 * odd) * s + offX;
+      // E, SE, SW seams; each shared seam is inked exactly once
+      const seams = [];
+      if (c + 1 < cols) {
+        const nid = terrain[r * cols + c + 1];
+        if (nid !== id) seams.push([5, 0, nid]);
+      }
+      if (r + 1 < rows) {
+        const se = c + seC;
+        if (se >= 0 && se < cols) {
+          const nid = terrain[(r + 1) * cols + se];
+          if (nid !== id) seams.push([0, 1, nid]);
+        }
+        const sw = c + swC;
+        if (sw >= 0 && sw < cols) {
+          const nid = terrain[(r + 1) * cols + sw];
+          if (nid !== id) seams.push([1, 2, nid]);
+        }
+      }
+      for (const [k1, k2, nid] of seams) {
+        const key = id < nid ? id + "|" + nid : nid + "|" + id;
+        let p = groups.get(key);
+        if (!p) { p = new Path2D(); groups.set(key, p); }
+        edgeSegment(p, cx, cy, s, k1, k2);
+      }
+    }
+  }
+  return groups;
+}
+
+function edgeSegment(p, cx, cy, s, k1, k2) {
+  p.moveTo(cx + CORNER_X[k1] * s, cy + CORNER_Y[k1] * s);
+  p.lineTo(cx + CORNER_X[k2] * s, cy + CORNER_Y[k2] * s);
+}
+
+function strokeTerrainEdges(c, s, offX, offY, r0, r1) {
+  const groups = collectTerrainEdges(s, offX, offY, r0, r1);
+  c.lineWidth = Math.max(1, Math.min(2.2, s * 0.14));
+  c.lineJoin = "round";
+  c.globalAlpha = EDGE_ALPHA;
+  for (const [key, p] of groups) {
+    const bar = key.indexOf("|");
+    const a = defOf[key.slice(0, bar)], b = defOf[key.slice(bar + 1)];
+    c.strokeStyle = edgeColorOf(a ? a.color : "#808080",
+                                 b ? b.color : "#808080");
+    c.stroke(p);
+  }
+  c.globalAlpha = 1;
+}
+
+// Scatter the glyph set for every visible hex of a textured terrain.
+function drawGlyphLayer(c, s, offX, offY, r0, r1) {
+  if (!map) return;
+  const cols = map.meta.cols, terrain = map.terrain;
+  for (let r = r0; r <= r1; r++) {
+    const half = 0.5 * (r & 1);
+    const cy = 1.5 * r * s + offY;
+    for (let col = 0; col < cols; col++) {
+      const id = terrain[r * cols + col];
+      const def = defOf[id];
+      if (!def || !GLYPH_COUNTS[glyphKindOf(def)]) continue;
+      if (focusTerrain && id !== focusTerrain) continue;
+      drawGlyphs(c, def, glyphKindOf(def), col, r, s,
+                 SQ3 * (col + half) * s + offX, cy);
+    }
+  }
+}
+
+function drawGlyphs(c, def, kind, col, row, s, cx, cy) {
+  const n = GLYPH_COUNTS[kind];
+  const rng = hexRng(col, row);
+  if (!def._gc) {
+    def._gc = [shade(def.color, -0.34), shade(def.color, 0.3)];
+  }
+  for (let i = 0; i < n; i++) {
+    const ang = rng() * Math.PI * 2;
+    const rad = 0.5 * s * Math.sqrt(rng());
+    const x = cx + Math.cos(ang) * rad;
+    const y = cy + Math.sin(ang) * rad;
+    const sz = s * (0.4 + 0.22 * rng());
+    const colr = rng() < 0.22 ? def._gc[1] : def._gc[0];
+    drawGlyph(c, kind, x, y, sz, colr, rng);
+  }
+}
+
+function drawGlyph(c, kind, x, y, sz, colr, rng) {
+  c.fillStyle = colr;
+  c.strokeStyle = colr;
+  c.lineWidth = Math.max(1, sz * 0.11);
+  switch (kind) {
+    case "trees":
+    case "conifers": {
+      // little inked conifer: one triangle, trunk only when it's big
+      const h = kind === "conifers" ? sz * 0.72 : sz * 0.55;
+      const w = kind === "conifers" ? sz * 0.26 : sz * 0.34;
+      c.beginPath();
+      c.moveTo(x, y - h);
+      c.lineTo(x - w, y + h * 0.55);
+      c.lineTo(x + w, y + h * 0.55);
+      c.closePath();
+      c.fill();
+      if (sz > 7) {
+        c.fillRect(x - sz * 0.05, y + h * 0.55, sz * 0.1, sz * 0.16);
+      }
+      break;
+    }
+    case "jungle": {
+      // broadleaf crowns, packed dense
+      c.beginPath();
+      c.arc(x, y, sz * 0.3, 0, Math.PI * 2);
+      c.fill();
+      break;
+    }
+    case "ridges": {
+      // twin-peaked rocky ridge with a little hatch on the flank
+      c.beginPath();
+      c.moveTo(x - sz * 0.62, y + sz * 0.32);
+      c.lineTo(x - sz * 0.18, y - sz * 0.42);
+      c.lineTo(x + sz * 0.08, y + sz * 0.02);
+      c.lineTo(x + sz * 0.34, y - sz * 0.28);
+      c.lineTo(x + sz * 0.66, y + sz * 0.32);
+      c.stroke();
+      c.beginPath();
+      c.moveTo(x - sz * 0.02, y - sz * 0.08);
+      c.lineTo(x + sz * 0.18, y + sz * 0.14);
+      c.moveTo(x + sz * 0.3, y + sz * 0.02);
+      c.lineTo(x + sz * 0.48, y + sz * 0.2);
+      c.stroke();
+      break;
+    }
+    case "bumps": {
+      c.beginPath();
+      c.arc(x, y + sz * 0.28, sz * 0.42, Math.PI, 0);
+      c.stroke();
+      break;
+    }
+    case "waves": {
+      c.beginPath();
+      c.moveTo(x - sz * 0.5, y);
+      c.quadraticCurveTo(x - sz * 0.25, y - sz * 0.3, x, y);
+      c.quadraticCurveTo(x + sz * 0.25, y - sz * 0.3, x + sz * 0.5, y);
+      c.stroke();
+      break;
+    }
+    case "grass": {
+      // three-blade tuft
+      c.beginPath();
+      c.moveTo(x - sz * 0.22, y + sz * 0.25);
+      c.lineTo(x - sz * 0.3, y - sz * 0.18);
+      c.moveTo(x, y + sz * 0.3);
+      c.lineTo(x, y - sz * 0.28);
+      c.moveTo(x + sz * 0.22, y + sz * 0.25);
+      c.lineTo(x + sz * 0.3, y - sz * 0.18);
+      c.stroke();
+      break;
+    }
+    case "tufts":
+    case "frost": {
+      c.fillRect(x - sz * 0.24, y, sz * 0.48, Math.max(1, sz * 0.1));
+      if (rng() < 0.5) {
+        c.fillRect(x - sz * 0.1, y - sz * 0.35, sz * 0.3,
+                   Math.max(1, sz * 0.1));
+      }
+      break;
+    }
+    case "dunes": {
+      c.beginPath();
+      c.arc(x, y + sz * 0.3, sz * 0.4, Math.PI * 1.15, Math.PI * 1.85);
+      c.stroke();
+      c.beginPath();
+      c.arc(x + sz * 0.3, y - sz * 0.25, Math.max(0.8, sz * 0.07),
+            0, Math.PI * 2);
+      c.fill();
+      break;
+    }
+    case "reeds": {
+      c.fillRect(x - sz * 0.04, y - sz * 0.3, Math.max(1, sz * 0.08),
+                 sz * 0.6);
+      c.beginPath();
+      c.moveTo(x, y - sz * 0.3);
+      c.lineTo(x + sz * 0.18, y - sz * 0.45);
+      c.stroke();
+      break;
+    }
+    default: {
+      c.beginPath();
+      c.arc(x, y, Math.max(0.8, sz * 0.12), 0, Math.PI * 2);
+      c.fill();
+    }
+  }
 }
 
 // ---------------------------------------------------------------- cities & roads

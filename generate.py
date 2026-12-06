@@ -63,21 +63,21 @@ def _fbm(x: float, y: float, seed: int, octaves: int = 5,
 # ---------------------------------------------------------------- terrain defs
 
 TERRAIN_DEFS = [
-    # id, name, color, texture
-    ("ocean_deep", "Deep Ocean", "#12314e", "wave"),
-    ("ocean", "Ocean", "#1d4d78", "wave"),
-    ("sea_shallow", "Shallow Sea", "#3f7fb5", "wave"),
-    ("coast", "Coastal Waters", "#6fa5c9", "wave"),
-    ("swamp", "Swamp", "#4e6b4f", "dash"),
-    ("jungle", "Jungle", "#2c6b33", "stipple"),
-    ("forest", "Forest", "#3f7d3a", "stipple"),
-    ("plains", "Plains", "#8fb45e", "stipple"),
-    ("savanna", "Savanna", "#c2b45a", "dash"),
-    ("desert", "Desert", "#ddc178", "dash"),
-    ("taiga", "Taiga", "#41604e", "stipple"),
-    ("tundra", "Tundra", "#a9a494", "dash"),
-    ("hills", "Hills", "#9c855e", "hatch"),
-    ("mountains", "Mountains", "#7d7d88", "hatch"),
+    # id, name, color, texture — texture names map to glyph sets in web/app.js
+    ("ocean_deep", "Deep Ocean", "#1a4a68", "waves"),
+    ("ocean", "Ocean", "#2a6f96", "waves"),
+    ("sea_shallow", "Shallow Sea", "#549ab8", "waves"),
+    ("coast", "Coastal Waters", "#84b6cd", "waves"),
+    ("swamp", "Swamp", "#4e6b4f", "reeds"),
+    ("jungle", "Jungle", "#2c6b33", "jungle"),
+    ("forest", "Forest", "#41763f", "trees"),
+    ("plains", "Plains", "#a6b968", "grass"),
+    ("savanna", "Savanna", "#c6b763", "tufts"),
+    ("desert", "Desert", "#e2ca85", "dunes"),
+    ("taiga", "Taiga", "#47685a", "conifers"),
+    ("tundra", "Tundra", "#b1ab9b", "frost"),
+    ("hills", "Hills", "#a68e66", "bumps"),
+    ("mountains", "Mountains", "#8d867c", "ridges"),
 ]
 
 
