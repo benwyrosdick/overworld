@@ -33,6 +33,7 @@ let pins = [];             // [{col, row}]
 let focusTerrain = null;   // legend isolation
 let drawQueued = false;
 let dragState = null;
+let defOf = {};           // terrain id -> terrain def (color + texture)
 
 // ---------------------------------------------------------------- coordinates
 
@@ -105,6 +106,8 @@ function draw() {
     ctx.drawImage(atlas,
       view.offX - SQ3 * 0.5 * bs, view.offY - bs,
       atlas.width * bs / ATLAS_SCALE, atlas.height * bs / ATLAS_SCALE);
+    drawRoads();
+    drawCities();
     drawHover();
     drawPins();
     return;
@@ -137,7 +140,7 @@ function draw() {
   const showBorders = s >= 2.5;
   for (const [id, p] of paths) {
     ctx.globalAlpha = focusTerrain && id !== focusTerrain ? 0.15 : 1;
-    ctx.fillStyle = colorOf[id] || "#e05577";
+    ctx.fillStyle = fillStyleFor(ctx, id);
     ctx.fill(p);
     if (showBorders) {
       ctx.strokeStyle = "rgba(8, 12, 20, 0.35)";
@@ -147,6 +150,8 @@ function draw() {
   }
   ctx.globalAlpha = 1;
 
+  drawRoads();
+  drawCities();
   drawHover();
   drawPins();
 }
@@ -186,7 +191,7 @@ function buildAtlas() {
   }
   for (const [id, p] of paths) {
     c.globalAlpha = focusTerrain && id !== focusTerrain ? 0.15 : 1;
-    c.fillStyle = colorOf[id] || "#e05577";
+    c.fillStyle = fillStyleFor(c, id);
     c.fill(p);
     c.strokeStyle = "rgba(8, 12, 20, 0.35)";
     c.lineWidth = 1;
@@ -259,6 +264,141 @@ function strokeLabel(text, x, y) {
   ctx.strokeText(text, x, y);
   ctx.fillStyle = "#ffe9a8";
   ctx.fillText(text, x, y);
+}
+
+
+// ---------------------------------------------------------------- textures
+
+function shade(hexColor, amt) {
+  const n = parseInt(hexColor.slice(1), 16);
+  let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  if (amt >= 0) {
+    r += (255 - r) * amt;
+    g += (255 - g) * amt;
+    b += (255 - b) * amt;
+  } else {
+    r *= 1 + amt;
+    g *= 1 + amt;
+    b *= 1 + amt;
+  }
+  return `rgb(${r | 0}, ${g | 0}, ${b | 0})`;
+}
+
+function motifColor(hexColor) {
+  const n = parseInt(hexColor.slice(1), 16);
+  const lum = (0.299 * ((n >> 16) & 255) +
+               0.587 * ((n >> 8) & 255) +
+               0.114 * (n & 255)) / 255;
+  return shade(hexColor, lum > 0.45 ? -0.3 : 0.32);
+}
+
+// One repeating 8px tile per texture kind: stipple dots, hatch chevrons,
+// wave lines, or sparse dashes, drawn over the terrain's base color.
+function makePattern(c, def) {
+  const T = 8;
+  const cv = document.createElement("canvas");
+  cv.width = T;
+  cv.height = T;
+  const g = cv.getContext("2d");
+  g.fillStyle = def.color;
+  g.fillRect(0, 0, T, T);
+  const motif = motifColor(def.color);
+  g.fillStyle = motif;
+  g.strokeStyle = motif;
+  g.lineWidth = 1;
+  switch (def.texture) {
+    case "stipple":
+      g.fillRect(1, 1, 1.5, 1.5);
+      g.fillRect(5, 4, 1.5, 1.5);
+      g.fillRect(3, 6, 1, 1);
+      break;
+    case "hatch":
+      g.beginPath();
+      g.moveTo(1, 6);
+      g.lineTo(4, 3);
+      g.lineTo(7, 6);
+      g.stroke();
+      break;
+    case "wave":
+      g.fillRect(0, 2, T, 1);
+      g.fillRect(0, 6, T, 1);
+      break;
+    case "dash":
+      g.fillRect(1, 2, 3, 1);
+      g.fillRect(5, 6, 3, 1);
+      break;
+  }
+  return c.createPattern(cv, "repeat");
+}
+
+function fillStyleFor(c, id) {
+  const def = defOf[id];
+  if (!def) return "#e05577";
+  if (!def.texture || def.texture === "none") return def.color;
+  const key = c === ctx ? "patMain" : "patAtlas";
+  if (!def[key]) def[key] = makePattern(c, def);
+  return def[key];
+}
+
+// ---------------------------------------------------------------- cities & roads
+
+function drawRoads() {
+  if (!map || !map.roads || !map.roads.length) return;
+  const s = view.scale;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  for (const path of map.roads) {
+    if (path.length < 2) continue;
+    const pts = [];
+    for (const cell of path) {
+      const w = worldOf(cell[0], cell[1]);
+      pts.push([w.x * s + view.offX, w.y * s + view.offY]);
+    }
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length - 1; i++) {
+      const mx = (pts[i][0] + pts[i + 1][0]) / 2;
+      const my = (pts[i][1] + pts[i + 1][1]) / 2;
+      ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
+    }
+    ctx.lineTo(pts[pts.length - 1][0], pts[pts.length - 1][1]);
+    ctx.strokeStyle = "rgba(40, 32, 20, 0.35)";
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(238, 226, 196, 0.9)";
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+  }
+}
+
+function drawCities() {
+  if (!map || !map.cities) return;
+  const s = view.scale;
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.font = "11px system-ui, sans-serif";
+  for (const city of map.cities) {
+    const w = worldOf(city.col, city.row);
+    const X = w.x * s + view.offX;
+    const Y = w.y * s + view.offY;
+    if (X < -60 || Y < -20 || X > W + 60 || Y > H + 20) continue;
+    const rad = city.kind === "capital" ? 3.6 :
+                city.kind === "major" ? 2.7 : 2.1;
+    ctx.beginPath();
+    ctx.arc(X, Y, rad + 1.1, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(244, 238, 222, 0.95)";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(X, Y, rad, 0, Math.PI * 2);
+    ctx.fillStyle = "#191919";
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(244, 238, 222, 0.85)";
+    ctx.strokeText(city.name, X + rad + 4, Y);
+    ctx.fillStyle = "#2a2d33";
+    ctx.fillText(city.name, X + rad + 4, Y);
+  }
 }
 
 // ---------------------------------------------------------------- UI updates
@@ -361,9 +501,11 @@ function loadMap(slug) {
   if (!map) return;
   colorOf = {};
   nameOf = {};
+  defOf = {};
   for (const t of map.terrains || []) {
     colorOf[t.id] = t.color;
     nameOf[t.id] = t.name;
+    defOf[t.id] = t;
   }
   pins = [];
   focusTerrain = null;

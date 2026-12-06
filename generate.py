@@ -18,6 +18,7 @@ import math
 import os
 import random
 import time
+from collections import deque
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAPS_DIR = os.path.join(HERE, "maps")
@@ -62,21 +63,21 @@ def _fbm(x: float, y: float, seed: int, octaves: int = 5,
 # ---------------------------------------------------------------- terrain defs
 
 TERRAIN_DEFS = [
-    # id, name, color
-    ("ocean_deep", "Deep Ocean", "#12314e"),
-    ("ocean", "Ocean", "#1d4d78"),
-    ("sea_shallow", "Shallow Sea", "#3f7fb5"),
-    ("coast", "Coastal Waters", "#6fa5c9"),
-    ("swamp", "Swamp", "#4e6b4f"),
-    ("jungle", "Jungle", "#2c6b33"),
-    ("forest", "Forest", "#3f7d3a"),
-    ("plains", "Plains", "#8fb45e"),
-    ("savanna", "Savanna", "#c2b45a"),
-    ("desert", "Desert", "#ddc178"),
-    ("taiga", "Taiga", "#41604e"),
-    ("tundra", "Tundra", "#a9a494"),
-    ("hills", "Hills", "#9c855e"),
-    ("mountains", "Mountains", "#7d7d88"),
+    # id, name, color, texture
+    ("ocean_deep", "Deep Ocean", "#12314e", "wave"),
+    ("ocean", "Ocean", "#1d4d78", "wave"),
+    ("sea_shallow", "Shallow Sea", "#3f7fb5", "wave"),
+    ("coast", "Coastal Waters", "#6fa5c9", "wave"),
+    ("swamp", "Swamp", "#4e6b4f", "dash"),
+    ("jungle", "Jungle", "#2c6b33", "stipple"),
+    ("forest", "Forest", "#3f7d3a", "stipple"),
+    ("plains", "Plains", "#8fb45e", "stipple"),
+    ("savanna", "Savanna", "#c2b45a", "dash"),
+    ("desert", "Desert", "#ddc178", "dash"),
+    ("taiga", "Taiga", "#41604e", "stipple"),
+    ("tundra", "Tundra", "#a9a494", "dash"),
+    ("hills", "Hills", "#9c855e", "hatch"),
+    ("mountains", "Mountains", "#7d7d88", "hatch"),
 ]
 
 
@@ -107,11 +108,137 @@ def classify_land(temp: float, moist: float, elev: float,
     return "tundra"
 
 
+WATER = {"ocean_deep", "ocean", "sea_shallow", "coast"}
+
+ONSETS = ["Mor", "Grim", "Thal", "Bran", "Eld", "Kar", "Sol", "Ver",
+          "Nor", "Ash", "Cal", "Dun", "Fen", "Gal", "Tor", "Sil",
+          "Wend", "Hale", "Rava", "Ost", "Bryn", "Corv", "Ald", "Mer"]
+CODAS = ["ton", "gard", "dale", "more", "holm", "reach", "fell",
+         "worth", "bar", "stad", "ia", "or", "und", "eth", "ane",
+         "vik", "burg", "ford", "moor", "gate", "haven", "hold"]
+
+
+def hexdist(c1, r1, c2, r2):
+    q1 = c1 - (r1 - (r1 & 1)) // 2
+    q2 = c2 - (r2 - (r2 & 1)) // 2
+    dq, dr = q1 - q2, r1 - r2
+    return (abs(dq) + abs(dr) + abs(dq + dr)) // 2
+
+
+def fake_name(rng, used):
+    for _ in range(64):
+        n = rng.choice(ONSETS) + rng.choice(CODAS)
+        if n not in used:
+            used.add(n)
+            return n
+    n = rng.choice(ONSETS) + rng.choice(CODAS) + rng.choice(CODAS)
+    used.add(n)
+    return n
+
+
+def place_cities(terrain, cols, rows, n, rng):
+    """Pick n well-separated land hexes as cities."""
+    land = [(i % cols, i // cols)
+            for i, t in enumerate(terrain) if t not in WATER]
+    if not land or n <= 0:
+        return []
+    min_d = max(6, int(min(cols, rows) / 6))
+    rng.shuffle(land)
+    chosen = []
+    for cell in land:
+        if all(hexdist(cell[0], cell[1], c0, r0) >= min_d
+               for c0, r0 in chosen):
+            chosen.append(cell)
+        if len(chosen) >= n:
+            break
+    used = set()
+    cities = []
+    for i, (c, r) in enumerate(chosen):
+        kind = "capital" if i == 0 else ("major" if i % 3 == 0 else "town")
+        cities.append({"name": fake_name(rng, used), "col": c, "row": r,
+                       "kind": kind})
+    return cities
+
+
+def land_path(terrain, cols, rows, a, b, rng):
+    """BFS shortest path over land hexes; shuffled neighbour order
+    keeps roads from looking machine-straight."""
+    if a == b:
+        return [[a[0], a[1]]]
+    prev = {a: None}
+    q = deque([a])
+    while q:
+        c, r = q.popleft()
+        if (c, r) == b:
+            break
+        odd = r & 1
+        deltas = ((1, 0), (-1, 0), (odd - 1, -1), (odd, -1),
+                  (-1 + odd, 1), (odd, 1))
+        order = list(deltas)
+        rng.shuffle(order)
+        for dc, dr in order:
+            nc, nr = c + dc, r + dr
+            if (0 <= nc < cols and 0 <= nr < rows
+                    and terrain[nr * cols + nc] not in WATER
+                    and (nc, nr) not in prev):
+                prev[(nc, nr)] = (c, r)
+                q.append((nc, nr))
+    if b not in prev:
+        return None
+    path = []
+    cur = b
+    while cur is not None:
+        path.append([cur[0], cur[1]])
+        cur = prev[cur]
+    path.reverse()
+    return path
+
+
+def build_roads(cities, terrain, cols, rows, rng):
+    """Minimum spanning tree over cities plus a few extra loops,
+    each as a land-only hex path."""
+    n = len(cities)
+    if n < 2:
+        return []
+    in_tree = [0]
+    remaining = list(range(1, n))
+    edges = []
+    while remaining:
+        best = None
+        for i in remaining:
+            for j in in_tree:
+                d = hexdist(cities[i]["col"], cities[i]["row"],
+                            cities[j]["col"], cities[j]["row"])
+                if best is None or d < best[0]:
+                    best = (d, i, j)
+        _, i, j = best
+        in_tree.append(i)
+        remaining.remove(i)
+        edges.append((i, j))
+    for i in range(n):
+        if rng.random() < 0.4:
+            order = sorted((hexdist(cities[i]["col"], cities[i]["row"],
+                                    cities[j]["col"], cities[j]["row"]), j)
+                           for j in range(n) if j != i)
+            for _d, j in order[:3]:
+                if rng.random() < 0.5:
+                    edges.append((i, j))
+                    break
+    roads = []
+    for i, j in edges:
+        p = land_path(terrain, cols, rows,
+                      (cities[i]["col"], cities[i]["row"]),
+                      (cities[j]["col"], cities[j]["row"]), rng)
+        if p:
+            roads.append(p)
+    return roads
+
+
 # ---------------------------------------------------------------- generation
 
 
 def generate(seed: int, cols: int, rows: int, continents: int,
-             hex_miles: float, name: str) -> dict:
+             hex_miles: float, name: str, cities_n: int = 12) -> dict:
     rng = random.Random(seed)
 
     # continent blob seeds, kept away from the edges
@@ -196,6 +323,9 @@ def generate(seed: int, cols: int, rows: int, continents: int,
             terrain.append(tid)
             counts[tid] += 1
 
+    cities = place_cities(terrain, cols, rows, cities_n, rng)
+    roads = build_roads(cities, terrain, cols, rows, rng)
+
     return {
         "meta": {
             "name": name,
@@ -209,10 +339,13 @@ def generate(seed: int, cols: int, rows: int, continents: int,
             "generator": "generate.py",
         },
         "terrains": [
-            {"id": t[0], "name": t[1], "color": t[2]} for t in TERRAIN_DEFS
+            {"id": t[0], "name": t[1], "color": t[2], "texture": t[3]}
+            for t in TERRAIN_DEFS
         ],
         "counts": counts,
         "terrain": terrain,
+        "cities": cities,
+        "roads": roads,
     }
 
 
@@ -257,6 +390,8 @@ def main():
     ap.add_argument("--continents", type=int, default=2)
     ap.add_argument("--hex-miles", type=float, default=10.0,
                     help="miles across one hex")
+    ap.add_argument("--cities", type=int, default=12,
+                    help="number of fictitious cities to place")
     ap.add_argument("--out", default=None,
                     help="output JSON path (default maps/<slug>.json)")
     args = ap.parse_args()
@@ -264,7 +399,7 @@ def main():
     seed = args.seed if args.seed is not None else random.randrange(1, 10**9)
     t0 = time.time()
     m = generate(seed, args.cols, args.rows, args.continents,
-                 args.hex_miles, args.name)
+                 args.hex_miles, args.name, args.cities)
     slug = slugify(args.name)
     if args.out:
         path = args.out
@@ -283,6 +418,7 @@ def main():
     print(f"wrote {path}")
     print(f"  seed={seed} grid={args.cols}x{args.rows} "
           f"hexes={total} land={land} ({100*land/total:.1f}%) "
+          f"cities={len(m['cities'])} roads={len(m['roads'])} "
           f"in {time.time()-t0:.1f}s; bundle holds {n} map(s)")
 
 
