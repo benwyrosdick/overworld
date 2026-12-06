@@ -1,0 +1,17 @@
+{
+  "name": "overworld",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "convex:dev": "convex dev",
+    "maps:import": "node --env-file=.env.local scripts/import-maps.mjs"
+  },
+  "dependencies": {
+    "convex": "^1.31.0"
+  },
+  "devDependencies": {
+    "vite": "^7.0.0"
+  }
+}

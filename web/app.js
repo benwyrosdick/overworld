@@ -1,10 +1,18 @@
 "use strict";
+import { ConvexClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
 
 // Overworld Atlas — hex map viewer: pan, zoom, hover info, route measurement.
-// Maps come from maps/bundle.js (window.OVERWORLD_MAPS), built by generate.py.
+// Maps are loaded and updated through Convex subscriptions.
 
 const SQ3 = Math.sqrt(3);
-const MAPS = window.OVERWORLD_MAPS || {};
+const MAPS = {};
+const convexUrl = import.meta.env.VITE_CONVEX_URL;
+const client = convexUrl ? new ConvexClient(convexUrl) : null;
+const api = Object.fromEntries(["list", "get", "put"].map(
+  name => [name, makeFunctionReference(`maps:${name}`)]));
+let selectedSlug = null;
+let stopMapSubscription = null;
 
 const canvas = document.getElementById("map");
 const ctx = canvas.getContext("2d");
@@ -733,7 +741,7 @@ function drawCities() {
 
 function updateInfo() {
   if (!map) {
-    mapInfo.textContent = "no maps loaded — run python3 generate.py";
+    mapInfo.textContent = "No maps loaded — run npm run maps:import.";
     return;
   }
   const m = map.meta;
@@ -824,8 +832,42 @@ function rebuildSelector() {
 // ---------------------------------------------------------------- map loading
 
 function loadMap(slug) {
-  map = MAPS[slug] || null;
-  if (!map) return;
+  if (!client) return;
+  stopMapSubscription?.();
+  const switched = selectedSlug !== slug;
+  selectedSlug = slug;
+  if (switched) {
+    map = null;
+    terrainCache = null;
+    pins = [];
+    hover = null;
+    focusTerrain = null;
+    scheduleDraw();
+  }
+  mapInfo.textContent = "Loading map…";
+  stopMapSubscription = client.onUpdate(api.get, { slug }, data => {
+    if (selectedSlug !== slug) return;
+    applyMap(data);
+  }, err => { mapInfo.textContent = `Map subscription failed: ${err.message}`; });
+}
+
+function applyMap(data) {
+  const fit = !map || !data || map.meta.cols !== data.meta.cols || map.meta.rows !== data.meta.rows;
+  // Renderer adds derived colors to terrain definitions; don't mutate the
+  // subscription's cached query result.
+  map = data ? structuredClone(data) : null;
+  if (map) map.terrain = JSON.parse(map.terrain);
+  terrainCache = null;
+  if (!map) {
+    pins = [];
+    hover = null;
+    legendEl.innerHTML = "";
+    mapInfo.textContent = "Map no longer exists.";
+    updateHexInfo();
+    updateMeasureInfo();
+    scheduleDraw();
+    return;
+  }
   colorOf = {};
   nameOf = {};
   defOf = {};
@@ -834,14 +876,18 @@ function loadMap(slug) {
     nameOf[t.id] = t.name;
     defOf[t.id] = t;
   }
-  pins = [];
-  focusTerrain = null;
-  hover = null;
+  pins = pins.filter(p => inMap(p.col, p.row));
+  if (hover && !inMap(hover.col, hover.row)) hover = null;
+  if (!defOf[focusTerrain]) focusTerrain = null;
   updateMeasureInfo();
   updateHexInfo();
   buildLegend();
   updateInfo();
-  fitView();
+  for (const el of legendEl.children) {
+    el.classList.toggle("active", el.dataset.id === focusTerrain);
+  }
+  if (fit) fitView();
+  else scheduleDraw();
 }
 
 function fitView() {
@@ -957,7 +1003,7 @@ fileInput.addEventListener("change", () => {
   const file = fileInput.files[0];
   if (!file) return;
   const reader = new FileReader();
-  reader.onload = () => {
+  reader.onload = async () => {
     try {
       const m = JSON.parse(reader.result);
       if (!m || !m.meta || !m.terrain || !m.meta.cols || !m.meta.rows) {
@@ -965,9 +1011,10 @@ fileInput.addEventListener("change", () => {
       }
       const slug = String(m.meta.slug || file.name.replace(/\.json$/i, ""))
         .toLowerCase();
-      MAPS[slug] = m;
-      rebuildSelector();
-      mapSelect.value = slug;
+      if (!client) throw new Error("Convex is not configured");
+      await client.mutation(api.put, {
+        slug, data: { ...m, terrain: JSON.stringify(m.terrain) },
+      });
       loadMap(slug);
     } catch (err) {
       alert("Could not load map: " + err.message);
@@ -998,9 +1045,25 @@ window.addEventListener("keydown", (e) => {
 window.addEventListener("resize", scheduleDraw);
 
 // ---------------------------------------------------------------- init
-rebuildSelector();
-if (Object.keys(MAPS).length) {
-  loadMap(mapSelect.value);
+mapSelect.disabled = true;
+fileInput.disabled = !client;
+if (!client) {
+  mapInfo.textContent = "Set VITE_CONVEX_URL in .env.local to connect to Convex.";
 } else {
-  updateInfo();
+  mapInfo.textContent = "Connecting to Convex…";
+  client.onUpdate(api.list, {}, entries => {
+    for (const slug of Object.keys(MAPS)) delete MAPS[slug];
+    for (const entry of entries) MAPS[entry.slug] = { meta: { name: entry.name } };
+    rebuildSelector();
+    const next = MAPS[selectedSlug] ? selectedSlug : mapSelect.value;
+    if (next) {
+      mapSelect.value = next;
+      if (next !== selectedSlug) loadMap(next);
+    } else {
+      stopMapSubscription?.();
+      selectedSlug = null;
+      applyMap(null);
+      mapInfo.textContent = "No maps yet — run npm run maps:import or Open a map JSON.";
+    }
+  }, err => { mapInfo.textContent = `Convex connection failed: ${err.message}`; });
 }
