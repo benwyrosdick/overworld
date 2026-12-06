@@ -623,8 +623,8 @@ function drawRoads() {
   const s = view.scale;
   const cols = map.meta.cols, terrain = map.terrain;
   const hatches = new Map();  // terrain id -> Path2D of edge hatch ticks
-  const hw = 0.22 * s;        // band half-width
-  const tick = 0.09 * s;      // hatch length past the band edge
+  const hw = 0.18 * s;        // band half-width
+  const tick = 0.045 * s;     // hatch half-length, centered on the band edge
 
   for (const path of map.roads) {
     if (path.length < 2) continue;
@@ -663,16 +663,16 @@ function drawRoads() {
                            SHADE_AMTS[mottleLevel(path[i + 1][0],
                                                   path[i + 1][1])] * 0.5));
         // hatched border: short ticks sticking out past each edge
-        const count = Math.max(1, Math.round(len / (0.28 * s)));
+        const count = Math.max(1, Math.round(len / (0.18 * s)));
         for (let k = 0; k < count; k++) {
           const t = (k + 0.5) / count;
           const px = ax + (bx - ax) * t, py = ay + (by - ay) * t;
           const hid = t < 0.5 ? id : (nid !== id ? nid : id);
           let p = hatches.get(hid);
           if (!p) { p = new Path2D(); hatches.set(hid, p); }
-          p.moveTo(px + nx * hw * 0.8, py + ny * hw * 0.8);
+          p.moveTo(px + nx * (hw - tick), py + ny * (hw - tick));
           p.lineTo(px + nx * (hw + tick), py + ny * (hw + tick));
-          p.moveTo(px - nx * hw * 0.8, py - ny * hw * 0.8);
+          p.moveTo(px - nx * (hw - tick), py - ny * (hw - tick));
           p.lineTo(px - nx * (hw + tick), py - ny * (hw + tick));
         }
       }
@@ -680,7 +680,7 @@ function drawRoads() {
   }
 
   ctx.globalAlpha = 0.65;
-  ctx.lineWidth = Math.max(1, s * 0.06);
+  ctx.lineWidth = Math.max(0.5, s * 0.035);
   for (const [hid, p] of hatches) {
     ctx.strokeStyle = roadTint(hid).seam;
     ctx.stroke(p);
