@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as features from "../features.js";
 import type * as maps from "../maps.js";
 import type * as tokens from "../tokens.js";
 
@@ -18,6 +19,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  features: typeof features;
   maps: typeof maps;
   tokens: typeof tokens;
 }>;

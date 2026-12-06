@@ -16,6 +16,9 @@
   <button id="zoomIn" title="Zoom in (+)">+</button>
   <button id="zoomOut" title="Zoom out (−)">−</button>
   <button id="fitBtn" title="Fit map to window (0)">Fit</button>
+  <label class="toggle" title="Toggle edit mode (E)">
+    <input type="checkbox" id="editToggle"> Edit <kbd>E</kbd>
+  </label>
   <label class="toggle" title="Toggle measurement mode (M)">
     <input type="checkbox" id="measureToggle"> Measure <kbd>M</kbd>
   </label>
@@ -25,6 +28,30 @@
 <main>
   <div id="canvasWrap"><canvas id="map"></canvas></div>
   <aside>
+    <section id="editPanel" hidden>
+      <h2>Edit</h2>
+      <div class="tools">
+        <button type="button" data-tool="select" aria-pressed="false" title="Select, move, rename and delete cities and roads (V)">Select <kbd>V</kbd></button>
+        <button type="button" data-tool="paint" aria-pressed="true" class="active" title="Paint terrain (B)">Paint <kbd>B</kbd></button>
+        <button type="button" data-tool="city" aria-pressed="false" title="Found cities (C)">City <kbd>C</kbd></button>
+        <button type="button" data-tool="road" aria-pressed="false" title="Lay roads (R)">Road <kbd>R</kbd></button>
+      </div>
+      <div id="paintOpts">
+        <label class="brush">Brush
+          <input type="range" id="brushSize" min="1" max="7" value="1">
+          <span id="brushVal" class="muted">1 hex</span>
+        </label>
+        <div id="palette"></div>
+      </div>
+      <p id="toolHint" class="muted hint"></p>
+      <div id="selection"></div>
+      <div class="editActions">
+        <button type="button" id="undoBtn" title="Undo (Ctrl+Z)" disabled>Undo</button>
+        <button type="button" id="redoBtn" title="Redo (Ctrl+Shift+Z)" disabled>Redo</button>
+        <button type="button" id="exportBtn" title="Download this map as JSON">Export JSON</button>
+      </div>
+      <p id="saveStatus" class="muted hint"></p>
+    </section>
     <section>
       <h2>Terrain</h2>
       <ul id="legend"></ul>
@@ -52,7 +79,7 @@
     </section>
     <section class="help">
       <h2>Controls</h2>
-      <p class="muted">Drag to pan · wheel to zoom · drag a token to move it, click it to rename · <kbd>Del</kbd> deletes the selected token · <b>M</b> toggles Measure · click hexes to pin a route · <kbd>Esc</kbd> clears pins · <kbd>0</kbd> fits the map · click a legend entry to isolate that terrain</p>
+      <p class="muted">Drag to pan · wheel to zoom · drag a token to move it, click it to rename · <kbd>Del</kbd> deletes the selected token · <b>E</b> toggles Edit · <b>M</b> toggles Measure · click hexes to pin a route · <kbd>Esc</kbd> clears pins · <kbd>0</kbd> fits the map · click a legend entry to isolate that terrain</p>
     </section>
   </aside>
 </main>
