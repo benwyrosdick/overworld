@@ -38,7 +38,8 @@ export const list = query({
   args: { slug: v.string() },
   handler: async (ctx, { slug }) =>
     (await ctx.db.query("tokens").withIndex("by_slug", q => q.eq("slug", slug)).collect())
-      .map(t => ({ _id: t._id, name: t.name, col: t.col, row: t.row })),
+      .map(t => ({ _id: t._id, _creationTime: t._creationTime,
+                   name: t.name, col: t.col, row: t.row })),
 });
 
 export const add = mutation({
