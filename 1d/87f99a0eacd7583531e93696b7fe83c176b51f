@@ -1,0 +1,18 @@
+scripts/region-labels.test.mjs
+  h_4d9554034adb05 4,83-103
+web/app.js
+  h_4d9554034adb05 2,832-835
+web/region-labels.js
+  h_4d9554034adb05 16-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1d87f99a0eacd7583531e93696b7fe83c176b51f",
+  "prompts": {},
+  "humans": {
+    "h_4d9554034adb05": {
+      "author": "Ben Wyrosdick <ben.wyrosdick@gmail.com>"
+    }
+  }
+}
