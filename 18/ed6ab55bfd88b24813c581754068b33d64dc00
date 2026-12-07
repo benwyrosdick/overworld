@@ -1,0 +1,36 @@
+README.md
+  h_4d9554034adb05 35-41,65-69
+convex/maps.ts
+  h_4d9554034adb05 5-33
+convex/newMap.ts
+  h_4d9554034adb05 1-27
+convex/terrains.json
+  h_4d9554034adb05 1-16
+generate.py
+  h_4d9554034adb05 71-75
+scripts/new-map.test.mjs
+  h_4d9554034adb05 1-85
+scripts/region-editor.test.mjs
+  h_4d9554034adb05 103-117
+web/app.js
+  h_4d9554034adb05 9,12,22,27,1671-1672,1736-1740,1978,2023-2030,2050
+web/editor.js
+  h_4d9554034adb05 364-368
+web/index.html
+  h_4d9554034adb05 13,89-106
+web/new-map.js
+  h_4d9554034adb05 1-67
+web/style.css
+  h_4d9554034adb05 316-331
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "18ed6ab55bfd88b24813c581754068b33d64dc00",
+  "prompts": {},
+  "humans": {
+    "h_4d9554034adb05": {
+      "author": "Ben Wyrosdick <ben.wyrosdick@gmail.com>"
+    }
+  }
+}
