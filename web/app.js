@@ -1,6 +1,6 @@
 "use strict";
 import { drawRegionLabels, roadTextZoomFactor, textZoomFactor } from "./region-labels.js";
-import { buildCityCellSet, buildRoadGraph, roadBendGeometry, segDist } from "./roads.js";
+import { buildRoadLayout, segDist } from "./roads.js";
 import { ConvexClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import {
@@ -757,9 +757,10 @@ function drawRoads() {
 }
 
 // Render hex paths ([[col, row], ...]) as road bands; also used by the
-// editor to preview a road while it is being laid. Hexes with two road edges
-// bend along a circular arc tangent to both shared borders; endpoints, cities,
-// and junctions with 3+ road edges meet at the hex centre.
+// editor to preview a road while it is being laid. Pass-through hexes route
+// edge-midpoint to edge-midpoint with circular fillets at bent hex borders
+// (so straight hex axes and north-south zigzags both run straight); endpoints,
+// cities, and junctions with 3+ road edges meet at the hex centre.
 function drawRoadPaths(paths) {
   const s = view.scale;
   const cols = map.meta.cols, terrain = map.terrain;
@@ -768,8 +769,12 @@ function drawRoadPaths(paths) {
   const tick = 0.045 * s;     // hatch half-length, centered on the band edge
   const step = 0.18 * s;      // nominal tick spacing along the centerline
 
-  const graph = buildRoadGraph(paths, cols);
-  const cityCells = buildCityCellSet(map.cities, cols);
+  const layout = buildRoadLayout(paths, map.cities, cols, worldOf, view, hw + tick);
+
+  const cellFill = (idx, col, row) => shade(
+    roadTint(terrain[idx]).fill,
+    SHADE_AMTS[mottleLevel(col, row)] * 0.5,
+  );
 
   const hatchPath = id => {
     let p = hatches.get(id);
@@ -778,7 +783,7 @@ function drawRoadPaths(paths) {
   };
 
   const addStraightHatches = (p, ax, ay, bx, by, nx, ny, len) => {
-    const count = Math.max(1, Math.round(len / step));
+    const count = Math.round(len / step);
     for (let k = 0; k < count; k++) {
       const f = (k + 0.5) / count;
       const px = ax + (bx - ax) * f, py = ay + (by - ay) * f;
@@ -789,87 +794,71 @@ function drawRoadPaths(paths) {
     }
   };
 
-  const screenPt = (col, row) => {
-    const w = worldOf(col, row);
-    return [w.x * s + view.offX, w.y * s + view.offY];
+  const fillArcBand = (ox, oy, r, aStart, aEnd, ccw, fill) => {
+    ctx.beginPath();
+    ctx.arc(ox, oy, r + hw, aStart, aEnd, ccw);
+    ctx.arc(ox, oy, r - hw, aEnd, aStart, !ccw);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
   };
 
-  for (const [idx, node] of graph) {
-    const { col, row, neighbors } = node;
-    const id = terrain[idx];
-    // same mottle levels as the terrain, so the road blends like a wash
-    const fill = shade(roadTint(id).fill,
-                       SHADE_AMTS[mottleLevel(col, row)] * 0.5);
-    const [cx, cy] = screenPt(col, row);
-    const p = hatchPath(id);
+  // Straight chords inside pass-through hexes
+  for (const st of layout.straights) {
+    const fill = cellFill(st.idx, st.col, st.row);
+    bandQuad(st.ax, st.ay, st.bx, st.by, st.nx, st.ny, hw, fill);
+    addStraightHatches(hatchPath(terrain[st.idx]), st.ax, st.ay, st.bx, st.by, st.nx, st.ny, st.len);
+  }
 
-    if (neighbors.length === 2 && !cityCells.has(idx)) {
-      const [ax, ay] = screenPt(neighbors[0][0], neighbors[0][1]);
-      const [bx, by] = screenPt(neighbors[1][0], neighbors[1][1]);
-      const geom = roadBendGeometry(cx, cy, ax, ay, bx, by, hw + tick);
-      if (geom && geom.kind === "straight") {
-        bandQuad(geom.max, geom.may, geom.mbx, geom.mby, geom.nx, geom.ny, hw, fill);
-        addStraightHatches(p, geom.max, geom.may, geom.mbx, geom.mby, geom.nx, geom.ny, geom.len);
-        continue;
-      }
-      if (geom && geom.kind === "arc") {
-        ctx.beginPath();
-        ctx.arc(geom.ox, geom.oy, geom.radius + hw, geom.a1, geom.a2, geom.ccw);
-        ctx.arc(geom.ox, geom.oy, geom.radius - hw, geom.a2, geom.a1, !geom.ccw);
-        ctx.closePath();
-        ctx.fillStyle = fill;
-        ctx.fill();
-
-        const arcLen = geom.radius * geom.theta;
-        const count = Math.max(1, Math.round(arcLen / step));
-        for (let k = 0; k < count; k++) {
-          const ang = geom.a1 + geom.sweep * ((k + 0.5) / count);
-          const ca = Math.cos(ang), sa = Math.sin(ang);
-          p.moveTo(geom.ox + ca * (geom.radius + hw - tick), geom.oy + sa * (geom.radius + hw - tick));
-          p.lineTo(geom.ox + ca * (geom.radius + hw + tick), geom.oy + sa * (geom.radius + hw + tick));
-          p.moveTo(geom.ox + ca * (geom.radius - hw - tick), geom.oy + sa * (geom.radius - hw - tick));
-          p.lineTo(geom.ox + ca * (geom.radius - hw + tick), geom.oy + sa * (geom.radius - hw + tick));
-        }
-
-        if (geom.dA > geom.t + 1e-3) {
-          bandQuad(geom.max, geom.may, geom.t1x, geom.t1y, geom.n1x, geom.n1y, hw, fill);
-          addStraightHatches(p, geom.max, geom.may, geom.t1x, geom.t1y, geom.n1x, geom.n1y, geom.dA - geom.t);
-        }
-        if (geom.dB > geom.t + 1e-3) {
-          bandQuad(geom.t2x, geom.t2y, geom.mbx, geom.mby, geom.n2x, geom.n2y, hw, fill);
-          addStraightHatches(p, geom.t2x, geom.t2y, geom.mbx, geom.mby, geom.n2x, geom.n2y, geom.dB - geom.t);
-        }
-        continue;
-      }
+  // Circular fillets bridging bent hex borders, split at aMid so tint changes at the border
+  for (const f of layout.fillets) {
+    const uFill = cellFill(f.uIdx, f.uCol, f.uRow);
+    const vFill = cellFill(f.vIdx, f.vCol, f.vRow);
+    if (uFill === vFill) {
+      fillArcBand(f.ox, f.oy, f.radius, f.a1, f.a2, f.ccw, uFill);
+    } else {
+      fillArcBand(f.ox, f.oy, f.radius, f.a1, f.aMid, f.ccw, uFill);
+      fillArcBand(f.ox, f.oy, f.radius, f.aMid, f.a2, f.ccw, vFill);
     }
+    const uP = hatchPath(terrain[f.uIdx]);
+    const vP = hatchPath(terrain[f.vIdx]);
+    const count = Math.round((f.radius * f.theta) / step);
+    for (let k = 0; k < count; k++) {
+      const frac = (k + 0.5) / count;
+      const ang = f.a1 + f.sweep * frac;
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      const p = frac < 0.5 ? uP : vP;
+      p.moveTo(f.ox + ca * (f.radius + hw - tick), f.oy + sa * (f.radius + hw - tick));
+      p.lineTo(f.ox + ca * (f.radius + hw + tick), f.oy + sa * (f.radius + hw + tick));
+      p.moveTo(f.ox + ca * (f.radius - hw - tick), f.oy + sa * (f.radius - hw - tick));
+      p.lineTo(f.ox + ca * (f.radius - hw + tick), f.oy + sa * (f.radius - hw + tick));
+    }
+  }
 
-    // Endpoints (1 edge), cities, and junctions (3+ edges): meet at the hex centre.
+  // Endpoints (1 edge), cities, and junctions (3+ edges): hub and trimmed spokes
+  for (const hub of layout.hubs) {
+    const fill = cellFill(hub.idx, hub.col, hub.row);
+    const p = hatchPath(terrain[hub.idx]);
     ctx.beginPath();
-    ctx.arc(cx, cy, hw, 0, Math.PI * 2);
+    ctx.arc(hub.cx, hub.cy, hw, 0, Math.PI * 2);
     ctx.fillStyle = fill;
     ctx.fill();
 
-    const spokes = neighbors.map(([nc, nr]) => {
-      const [nxp, nyp] = screenPt(nc, nr);
-      const mx = (cx + nxp) / 2, my = (cy + nyp) / 2;
-      const dx = mx - cx, dy = my - cy;
-      const len = Math.hypot(dx, dy) || 1;
-      return { mx, my, nx: -dy / len, ny: dx / len, len };
-    });
-
-    for (let j = 0; j < spokes.length; j++) {
-      const sp = spokes[j];
-      bandQuad(cx, cy, sp.mx, sp.my, sp.nx, sp.ny, hw, fill);
-      const count = Math.max(1, Math.round(sp.len / step));
+    for (let j = 0; j < hub.spokes.length; j++) {
+      const sp = hub.spokes[j];
+      if (sp.len <= 1e-3) continue;
+      bandQuad(hub.cx, hub.cy, sp.ex, sp.ey, sp.nx, sp.ny, hw, fill);
+      const count = Math.round(sp.len / step);
       for (let k = 0; k < count; k++) {
-        const f = (k + 0.5) / count;
-        const px = cx + (sp.mx - cx) * f, py = cy + (sp.my - cy) * f;
+        const frac = (k + 0.5) / count;
+        const px = hub.cx + (sp.ex - hub.cx) * frac;
+        const py = hub.cy + (sp.ey - hub.cy) * frac;
         for (const side of [1, -1]) {
           const ex = px + side * sp.nx * hw, ey = py + side * sp.ny * hw;
           let insideOther = false;
-          for (let m = 0; m < spokes.length; m++) {
+          for (let m = 0; m < hub.spokes.length; m++) {
             if (m === j) continue;
-            if (segDist(ex, ey, cx, cy, spokes[m].mx, spokes[m].my) < hw) {
+            if (segDist(ex, ey, hub.cx, hub.cy, hub.spokes[m].mx, hub.spokes[m].my) < hw) {
               insideOther = true;
               break;
             }

@@ -1,5 +1,8 @@
-// Hex road geometry: smooth circular-arc bends for hexes with two road edges,
-// falling back to hub-and-spokes at endpoints, cities, and multi-road junctions.
+// Hex road geometry: midpoint-to-midpoint routing with smooth circular fillets
+// at shared hex borders. Straight hex axes AND alternating zigzags (such as
+// north-south roads on pointy-top hexes) align collinearly across edge
+// midpoints with zero wiggle, while endpoints, cities, and junctions with 3+
+// road edges meet at the hex centre.
 
 export function segDist(px, py, ax, ay, bx, by) {
   const dx = bx - ax, dy = by - ay;
@@ -44,43 +47,34 @@ export function buildCityCellSet(cities, cols) {
   return set;
 }
 
-// Geometry for a two-edge hex centered at (cx, cy) connecting to neighbor
-// centers (ax, ay) and (bx, by). Enters at edge midpoint ma = (C+A)/2 and
-// exits at mb = (C+B)/2. Returns:
-//   - { kind: "straight", max, may, mbx, mby, nx, ny, len }
-//   - { kind: "arc", ox, oy, radius, a1, a2, theta, sweep, ccw,
-//       t1x, t1y, t2x, t2y, max, may, mbx, mby, n1x, n1y, n2x, n2y, dA, dB, t }
-//   - null if degenerate or radius <= minRadius (caller should use hub-and-spokes).
-export function roadBendGeometry(cx, cy, ax, ay, bx, by, minRadius = 0) {
-  const max = (cx + ax) / 2, may = (cy + ay) / 2;
-  const mbx = (cx + bx) / 2, mby = (cy + by) / 2;
-  const v1x = cx - max, v1y = cy - may;
-  const v2x = mbx - cx, v2y = mby - cy;
-  const dA = Math.hypot(v1x, v1y);
-  const dB = Math.hypot(v2x, v2y);
-  if (dA < 1e-6 || dB < 1e-6) return null;
+export function edgeKey(aIdx, bIdx) {
+  return aIdx < bIdx ? `${aIdx}:${bIdx}` : `${bIdx}:${aIdx}`;
+}
 
-  const u1x = v1x / dA, u1y = v1y / dA;
-  const u2x = v2x / dB, u2y = v2y / dB;
+// Circular fillet at corner M between incoming segment A -> M and outgoing
+// segment M -> B, trimmed by at most half of the shorter segment so adjacent
+// fillets never overlap. Returns null when collinear (straight) or degenerate.
+export function cornerFillet(ax, ay, mx, my, bx, by, minRadius = 0) {
+  const v1x = mx - ax, v1y = my - ay;
+  const v2x = bx - mx, v2y = by - my;
+  const len1 = Math.hypot(v1x, v1y);
+  const len2 = Math.hypot(v2x, v2y);
+  if (len1 < 1e-6 || len2 < 1e-6) return null;
+
+  const u1x = v1x / len1, u1y = v1y / len1;
+  const u2x = v2x / len2, u2y = v2y / len2;
   const dot = Math.max(-1, Math.min(1, u1x * u2x + u1y * u2y));
-
-  if (dot > 0.999) {
-    const dx = mbx - max, dy = mby - may;
-    const len = Math.hypot(dx, dy);
-    if (len < 1e-6) return null;
-    return { kind: "straight", max, may, mbx, mby, nx: -dy / len, ny: dx / len, len };
-  }
-  if (dot < -0.999) return null;
+  if (dot > 0.999 || dot < -0.999) return null;
 
   const theta = Math.acos(dot);
-  const t = Math.min(dA, dB);
-  const radius = t / Math.tan(theta / 2);
+  const trim = Math.min(len1, len2) / 2;
+  const radius = trim / Math.tan(theta / 2);
   if (radius <= minRadius) return null;
 
   const cross = u1x * u2y - u1y * u2x;
   const sign = cross >= 0 ? 1 : -1;
-  const t1x = cx - u1x * t, t1y = cy - u1y * t;
-  const t2x = cx + u2x * t, t2y = cy + u2y * t;
+  const t1x = mx - u1x * trim, t1y = my - u1y * trim;
+  const t2x = mx + u2x * trim, t2y = my + u2y * trim;
   const inx = -sign * u1y, iny = sign * u1x;
   const ox = t1x + inx * radius;
   const oy = t1y + iny * radius;
@@ -89,114 +83,217 @@ export function roadBendGeometry(cx, cy, ax, ay, bx, by, minRadius = 0) {
   const a2 = a1 + sweep;
 
   return {
-    kind: "arc",
-    ox, oy, radius, a1, a2, theta, sweep, sign, ccw: sign < 0,
+    ox, oy, radius, trim, theta, sweep, sign, ccw: sign < 0,
+    a1, aMid: a1 + sweep / 2, a2,
     t1x, t1y, t2x, t2y,
-    max, may, mbx, mby,
-    n1x: -u1y, n1y: u1x,
-    n2x: -u2y, n2y: u2x,
-    dA, dB, t,
   };
 }
 
-// Trace a single road's screen-space centerline onto `ctx`, curving interior
-// two-edge non-city hexes identically to the rendered road band.
-export function traceRoadPath(ctx, path, graph, cityCells, cols, worldOf, view) {
-  if (!path || !path.length) return;
+// Compute the complete screen-space road layout for a set of paths:
+//   - hubs: endpoints (1 edge), cities, and junctions (3+ edges) with trimmed spokes
+//   - straights: trimmed straight chords through pass-through hexes
+//   - fillets: circular arcs bridging bent shared hex borders (split at aMid)
+//   - edgeFillets: Map<edgeKey, filletRecord> for tracing and hit-testing
+export function buildRoadLayout(paths, cities, cols, worldOf, view, minRadius = 0) {
   const s = view.scale;
-  const minRadius = 0.225 * s;
-  const pts = path.map(cell => {
-    const w = worldOf(cell[0], cell[1]);
-    return [w.x * s + view.offX, w.y * s + view.offY];
-  });
-  ctx.beginPath();
-  ctx.moveTo(pts[0][0], pts[0][1]);
-  for (let i = 1; i < pts.length - 1; i++) {
-    const [c, r] = path[i];
-    const idx = r * cols + c;
-    const node = graph.get(idx);
-    const smooth = !cityCells.has(idx) && node && node.neighbors.length === 2;
-    if (smooth) {
-      const geom = roadBendGeometry(
-        pts[i][0], pts[i][1],
-        pts[i - 1][0], pts[i - 1][1],
-        pts[i + 1][0], pts[i + 1][1],
-        minRadius,
-      );
-      if (geom && geom.kind === "arc") {
-        ctx.lineTo(geom.t1x, geom.t1y);
-        ctx.arc(geom.ox, geom.oy, geom.radius, geom.a1, geom.a2, geom.ccw);
-        continue;
+  const graph = buildRoadGraph(paths, cols);
+  const cityCells = buildCityCellSet(cities, cols);
+
+  const pos = new Map();
+  const isHub = new Map();
+  for (const [idx, node] of graph) {
+    const w = worldOf(node.col, node.row);
+    pos.set(idx, [w.x * s + view.offX, w.y * s + view.offY]);
+    isHub.set(idx, cityCells.has(idx) || node.neighbors.length !== 2);
+  }
+
+  const midpoint = (idxA, idxB) => {
+    const [ax, ay] = pos.get(idxA), [bx, by] = pos.get(idxB);
+    return [(ax + bx) / 2, (ay + by) / 2];
+  };
+
+  // For a shared edge (uIdx, vIdx), return the far endpoint of uIdx's base
+  // segment that enters edge midpoint M.
+  const farEnd = (uIdx, vIdx) => {
+    if (isHub.get(uIdx)) return pos.get(uIdx);
+    const node = graph.get(uIdx);
+    const [c0, r0] = node.neighbors[0], [c1, r1] = node.neighbors[1];
+    const n0 = r0 * cols + c0, n1 = r1 * cols + c1;
+    const other = n0 === vIdx ? n1 : n0;
+    return midpoint(uIdx, other);
+  };
+
+  const fillets = [];
+  const edgeFillets = new Map();
+  for (const [uIdx, node] of graph) {
+    for (const [nc, nr] of node.neighbors) {
+      const vIdx = nr * cols + nc;
+      if (uIdx >= vIdx) continue;
+      const [ax, ay] = farEnd(uIdx, vIdx);
+      const [mx, my] = midpoint(uIdx, vIdx);
+      const [bx, by] = farEnd(vIdx, uIdx);
+      const f = cornerFillet(ax, ay, mx, my, bx, by, minRadius);
+      if (f) {
+        const vNode = graph.get(vIdx);
+        const rec = {
+          ...f,
+          uIdx, uCol: node.col, uRow: node.row,
+          vIdx, vCol: vNode.col, vRow: vNode.row,
+        };
+        fillets.push(rec);
+        edgeFillets.set(edgeKey(uIdx, vIdx), rec);
       }
     }
-    ctx.lineTo(pts[i][0], pts[i][1]);
   }
-  if (pts.length > 1) {
-    const last = pts[pts.length - 1];
-    ctx.lineTo(last[0], last[1]);
+
+  const trimAt = (aIdx, bIdx) => {
+    const f = edgeFillets.get(edgeKey(aIdx, bIdx));
+    return f ? f.trim : 0;
+  };
+
+  const hubs = [];
+  const straights = [];
+
+  for (const [idx, node] of graph) {
+    const [cx, cy] = pos.get(idx);
+    if (!isHub.get(idx)) {
+      const n0 = node.neighbors[0][1] * cols + node.neighbors[0][0];
+      const n1 = node.neighbors[1][1] * cols + node.neighbors[1][0];
+      const [m0x, m0y] = midpoint(idx, n0);
+      const [m1x, m1y] = midpoint(idx, n1);
+      const dx = m1x - m0x, dy = m1y - m0y;
+      const fullLen = Math.hypot(dx, dy);
+      if (fullLen < 1e-6) continue;
+      const ux = dx / fullLen, uy = dy / fullLen;
+      const t0 = trimAt(idx, n0);
+      const t1 = trimAt(idx, n1);
+      const len = fullLen - t0 - t1;
+      if (len > 1e-3) {
+        straights.push({
+          idx, col: node.col, row: node.row,
+          ax: m0x + ux * t0, ay: m0y + uy * t0,
+          bx: m1x - ux * t1, by: m1y - uy * t1,
+          nx: -uy, ny: ux, len,
+        });
+      }
+      continue;
+    }
+
+    const spokes = [];
+    for (const [nc, nr] of node.neighbors) {
+      const nIdx = nr * cols + nc;
+      const [mx, my] = midpoint(idx, nIdx);
+      const dx = mx - cx, dy = my - cy;
+      const fullLen = Math.hypot(dx, dy);
+      if (fullLen < 1e-6) continue;
+      const ux = dx / fullLen, uy = dy / fullLen;
+      const trim = trimAt(idx, nIdx);
+      const len = Math.max(0, fullLen - trim);
+      spokes.push({
+        mx, my,
+        ex: cx + ux * len, ey: cy + uy * len,
+        nx: -uy, ny: ux, len, fullLen,
+      });
+    }
+    hubs.push({ idx, col: node.col, row: node.row, cx, cy, spokes });
+  }
+
+  return { graph, isHub, pos, hubs, straights, fillets, edgeFillets };
+}
+
+// Endpoint screen anchor for tracing/hit-testing a single road path: hub cells
+// anchor at their hex centre; non-hub cells (overlapping another road) anchor
+// at the midpoint of their pass-through chord.
+function pathEndPoint(idx, layout, cols) {
+  if (layout.isHub.get(idx)) return layout.pos.get(idx);
+  const node = layout.graph.get(idx);
+  if (!node || node.neighbors.length !== 2) return layout.pos.get(idx);
+  const [cx, cy] = layout.pos.get(idx);
+  const n0 = node.neighbors[0][1] * cols + node.neighbors[0][0];
+  const n1 = node.neighbors[1][1] * cols + node.neighbors[1][0];
+  const [ax, ay] = layout.pos.get(n0), [bx, by] = layout.pos.get(n1);
+  return [(cx * 2 + ax + bx) / 4, (cy * 2 + ay + by) / 4];
+}
+
+// Trace a single road's screen-space centerline onto `ctx`, matching the exact
+// straight/curved geometry of `buildRoadLayout`.
+export function traceRoadPath(ctx, path, layout, cols) {
+  if (!path || !path.length) return;
+  const idxOf = cell => cell[1] * cols + cell[0];
+  const p0 = pathEndPoint(idxOf(path[0]), layout, cols);
+  if (!p0) return;
+
+  ctx.beginPath();
+  ctx.moveTo(p0[0], p0[1]);
+  for (let i = 0; i < path.length - 1; i++) {
+    const aIdx = idxOf(path[i]), bIdx = idxOf(path[i + 1]);
+    if (aIdx === bIdx) continue;
+    const f = layout.edgeFillets.get(edgeKey(aIdx, bIdx));
+    if (f) {
+      const forward = f.uIdx === aIdx;
+      const sx = forward ? f.t1x : f.t2x, sy = forward ? f.t1y : f.t2y;
+      const sa = forward ? f.a1 : f.a2, ea = forward ? f.a2 : f.a1;
+      const ccw = forward ? f.ccw : !f.ccw;
+      ctx.lineTo(sx, sy);
+      ctx.arc(f.ox, f.oy, f.radius, sa, ea, ccw);
+    } else {
+      const pa = layout.pos.get(aIdx), pb = layout.pos.get(bIdx);
+      ctx.lineTo((pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2);
+    }
+    if (layout.isHub.get(bIdx) || i === path.length - 2) {
+      const end = i === path.length - 2
+        ? pathEndPoint(bIdx, layout, cols)
+        : layout.pos.get(bIdx);
+      ctx.lineTo(end[0], end[1]);
+    }
   }
 }
 
-function arcDist(px, py, geom) {
-  const ang = Math.atan2(py - geom.oy, px - geom.ox);
-  let delta = ((ang - geom.a1) * geom.sign) % (Math.PI * 2);
+function arcDist(px, py, f) {
+  const ang = Math.atan2(py - f.oy, px - f.ox);
+  let delta = ((ang - f.a1) * f.sign) % (Math.PI * 2);
   if (delta < 0) delta += Math.PI * 2;
-  if (delta <= geom.theta) {
-    return Math.abs(Math.hypot(px - geom.ox, py - geom.oy) - geom.radius);
+  if (delta <= f.theta) {
+    return Math.abs(Math.hypot(px - f.ox, py - f.oy) - f.radius);
   }
   return Math.min(
-    Math.hypot(px - geom.t1x, py - geom.t1y),
-    Math.hypot(px - geom.t2x, py - geom.t2y),
+    Math.hypot(px - f.t1x, py - f.t1y),
+    Math.hypot(px - f.t2x, py - f.t2y),
   );
 }
 
 // Minimum screen-space distance from (sx, sy) to a road's rendered centerline.
-export function distanceToRoadPath(sx, sy, path, graph, cityCells, cols, worldOf, view) {
+export function distanceToRoadPath(sx, sy, path, layout, cols) {
   if (!path || !path.length) return Infinity;
-  const s = view.scale;
-  const minRadius = 0.225 * s;
-  const pts = path.map(cell => {
-    const w = worldOf(cell[0], cell[1]);
-    return [w.x * s + view.offX, w.y * s + view.offY];
-  });
-  if (pts.length === 1) return Math.hypot(sx - pts[0][0], sy - pts[0][1]);
+  const idxOf = cell => cell[1] * cols + cell[0];
+  const p0 = pathEndPoint(idxOf(path[0]), layout, cols);
+  if (!p0) return Infinity;
+  if (path.length === 1) return Math.hypot(sx - p0[0], sy - p0[1]);
 
   let best = Infinity;
-  // Start and end half-segments
-  const m0x = (pts[0][0] + pts[1][0]) / 2, m0y = (pts[0][1] + pts[1][1]) / 2;
-  best = Math.min(best, segDist(sx, sy, pts[0][0], pts[0][1], m0x, m0y));
-  const last = pts.length - 1;
-  const mlx = (pts[last - 1][0] + pts[last][0]) / 2, mly = (pts[last - 1][1] + pts[last][1]) / 2;
-  best = Math.min(best, segDist(sx, sy, mlx, mly, pts[last][0], pts[last][1]));
-
-  for (let i = 1; i < last; i++) {
-    const [c, r] = path[i];
-    const idx = r * cols + c;
-    const node = graph.get(idx);
-    const smooth = !cityCells.has(idx) && node && node.neighbors.length === 2;
-    const geom = smooth ? roadBendGeometry(
-      pts[i][0], pts[i][1],
-      pts[i - 1][0], pts[i - 1][1],
-      pts[i + 1][0], pts[i + 1][1],
-      minRadius,
-    ) : null;
-    if (geom && geom.kind === "arc") {
-      best = Math.min(best, arcDist(sx, sy, geom));
-      if (geom.dA > geom.t + 1e-3) {
-        best = Math.min(best, segDist(sx, sy, geom.max, geom.may, geom.t1x, geom.t1y));
-      }
-      if (geom.dB > geom.t + 1e-3) {
-        best = Math.min(best, segDist(sx, sy, geom.t2x, geom.t2y, geom.mbx, geom.mby));
-      }
-    } else if (geom && geom.kind === "straight") {
-      best = Math.min(best, segDist(sx, sy, geom.max, geom.may, geom.mbx, geom.mby));
+  let curX = p0[0], curY = p0[1];
+  for (let i = 0; i < path.length - 1; i++) {
+    const aIdx = idxOf(path[i]), bIdx = idxOf(path[i + 1]);
+    if (aIdx === bIdx) continue;
+    const f = layout.edgeFillets.get(edgeKey(aIdx, bIdx));
+    if (f) {
+      const forward = f.uIdx === aIdx;
+      const sx0 = forward ? f.t1x : f.t2x, sy0 = forward ? f.t1y : f.t2y;
+      const ex0 = forward ? f.t2x : f.t1x, ey0 = forward ? f.t2y : f.t1y;
+      best = Math.min(best, segDist(sx, sy, curX, curY, sx0, sy0), arcDist(sx, sy, f));
+      curX = ex0; curY = ey0;
     } else {
-      const mAx = (pts[i - 1][0] + pts[i][0]) / 2, mAy = (pts[i - 1][1] + pts[i][1]) / 2;
-      const mBx = (pts[i][0] + pts[i + 1][0]) / 2, mBy = (pts[i][1] + pts[i + 1][1]) / 2;
-      best = Math.min(best,
-        segDist(sx, sy, mAx, mAy, pts[i][0], pts[i][1]),
-        segDist(sx, sy, pts[i][0], pts[i][1], mBx, mBy),
-      );
+      const pa = layout.pos.get(aIdx), pb = layout.pos.get(bIdx);
+      const mx = (pa[0] + pb[0]) / 2, my = (pa[1] + pb[1]) / 2;
+      best = Math.min(best, segDist(sx, sy, curX, curY, mx, my));
+      curX = mx; curY = my;
+    }
+    if (layout.isHub.get(bIdx) || i === path.length - 2) {
+      const end = i === path.length - 2
+        ? pathEndPoint(bIdx, layout, cols)
+        : layout.pos.get(bIdx);
+      best = Math.min(best, segDist(sx, sy, curX, curY, end[0], end[1]));
+      curX = end[0]; curY = end[1];
     }
   }
   return best;

@@ -13,7 +13,7 @@ import { applyFeatureOps, normalizeFeatures, MAX_NAME_LENGTH,
   MIN_LABEL_SIZE, MAX_LABEL_SIZE, DEFAULT_LABEL_SIZE } from "../convex/features.ts";
 import { labelBounds } from "./region-labels.js";
 import {
-  buildCityCellSet, buildRoadGraph, distanceToRoadPath, traceRoadPath,
+  buildRoadLayout, distanceToRoadPath, traceRoadPath,
 } from "./roads.js";
 
 // The viewer's state and helpers, handed over by app.js in initEditor (this
@@ -742,12 +742,11 @@ function finishRoad() {
 function roadAt(sx, sy) {
   const s = app.view.scale;
   const cols = app.map.meta.cols;
-  const graph = buildRoadGraph(app.map.roads.map(r => r.path), cols);
-  const cityCells = buildCityCellSet(app.map.cities, cols);
+  const layout = buildRoadLayout(
+    app.map.roads.map(r => r.path), app.map.cities, cols, app.worldOf, app.view, 0.225 * s);
   let best = null, bestD = Math.max(6, s * 0.3);
   for (const road of app.map.roads) {
-    const d = distanceToRoadPath(
-      sx, sy, road.path, graph, cityCells, cols, app.worldOf, app.view);
+    const d = distanceToRoadPath(sx, sy, road.path, layout, cols);
     if (d <= bestD) { best = road; bestD = d; }
   }
   return best;
@@ -946,9 +945,9 @@ function screenOf(col, row) {
 
 function strokeRoad(path, allPaths) {
   const cols = app.map.meta.cols;
-  const graph = buildRoadGraph(allPaths || [path], cols);
-  const cityCells = buildCityCellSet(app.map.cities, cols);
-  traceRoadPath(app.ctx, path, graph, cityCells, cols, app.worldOf, app.view);
+  const layout = buildRoadLayout(
+    allPaths || [path], app.map.cities, cols, app.worldOf, app.view, 0.225 * app.view.scale);
+  traceRoadPath(app.ctx, path, layout, cols);
   app.ctx.stroke();
 }
 
