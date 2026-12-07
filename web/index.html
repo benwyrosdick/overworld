@@ -97,6 +97,11 @@
       <label for="newMapRows">Height</label><input id="newMapRows" type="number" step="1" value="100">
     </div>
     <p class="muted hint">Custom: width 10–200, height 10–150 hexes.</p>
+    <div class="field">
+      <label for="newMapSeed">Seed</label>
+      <input id="newMapSeed" type="number" step="1" inputmode="numeric" required>
+      <button id="rerollSeed" type="button">Re-roll</button>
+    </div>
     <p id="newMapError" class="error" role="alert"></p>
     <div class="actions">
       <button id="cancelNewMap" type="button">Cancel</button>

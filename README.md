@@ -32,9 +32,11 @@ Production builds need that deployment's `VITE_CONVEX_URL`.
 - `maps:get` subscribes to the selected map. Cities and roads always come
   back with an `id`, and roads as `{ id, name?, path }`.
 - `maps:put` imports or replaces a map by slug.
-- **New map…** creates a persistent Deep Ocean map with a name and size:
+- **New map…** creates a persistent Deep Ocean map with a name, size, and seed:
   Small 120×90, Medium 140×100 (default), Large 160×110, or custom whole
-  numbers (width 10–200, height 10–150). Names must be nonblank, up to 80 characters.
+  numbers (width 10–200, height 10–150), plus a seed (whole number
+  1–999,999,999, pre-filled randomly with a **Re-roll** button or editable by
+  hand). Names must be nonblank, up to 80 characters.
   `maps:create` validates on the server and allocates a unique slug atomically
   (`sunken-isles`, `sunken-isles-2`, …), never replacing an existing map.
   New maps appear live in every client's picker. The shared palette lives in

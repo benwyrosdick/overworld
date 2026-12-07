@@ -1,5 +1,5 @@
 import { MAP_SIZES, MIN_MAP_SIZE, MAX_MAP_COLS, MAX_MAP_ROWS,
-  MAX_MAP_NAME, validateNewMap } from "../convex/newMap.ts";
+  MAX_MAP_NAME, MIN_MAP_SEED, MAX_MAP_SEED, randomMapSeed, validateNewMap } from "../convex/newMap.ts";
 
 export function initNewMap(create, cleanError) {
   const button = document.getElementById("newMap");
@@ -9,6 +9,8 @@ export function initNewMap(create, cleanError) {
   const sizes = document.getElementById("newMapSizes");
   const cols = document.getElementById("newMapCols");
   const rows = document.getElementById("newMapRows");
+  const seed = document.getElementById("newMapSeed");
+  const reroll = document.getElementById("rerollSeed");
   const error = document.getElementById("newMapError");
   const submit = document.getElementById("createMap");
   const cancel = document.getElementById("cancelNewMap");
@@ -17,6 +19,8 @@ export function initNewMap(create, cleanError) {
   cols.min = rows.min = MIN_MAP_SIZE;
   cols.max = MAX_MAP_COLS;
   rows.max = MAX_MAP_ROWS;
+  seed.min = MIN_MAP_SEED;
+  seed.max = MAX_MAP_SEED;
   for (const [i, size] of [...MAP_SIZES, { name: "Custom" }].entries()) {
     const label = document.createElement("label");
     const radio = document.createElement("input");
@@ -32,9 +36,14 @@ export function initNewMap(create, cleanError) {
     cols.disabled = rows.disabled = !custom || busy;
   };
   sizes.addEventListener("change", sync);
+  reroll.addEventListener("click", () => {
+    if (busy) return;
+    seed.value = String(randomMapSeed());
+  });
   button.disabled = !create;
   button.addEventListener("click", () => {
     form.reset();
+    seed.value = String(randomMapSeed());
     error.textContent = "";
     sync();
     dialog.showModal();
@@ -49,11 +58,12 @@ export function initNewMap(create, cleanError) {
       const preset = MAP_SIZES[Number(form.elements.size.value)];
       const width = preset ? preset.cols : cols.valueAsNumber;
       const height = preset ? preset.rows : rows.valueAsNumber;
-      const title = validateNewMap(name.value, width, height);
+      const mapSeed = seed.valueAsNumber;
+      const title = validateNewMap(name.value, width, height, mapSeed);
       busy = true;
       for (const el of form.elements) el.disabled = true;
       submit.textContent = "Creating…";
-      await create({ name: title, cols: width, rows: height });
+      await create({ name: title, cols: width, rows: height, seed: mapSeed });
       dialog.close();
     } catch (err) {
       error.textContent = cleanError(err);

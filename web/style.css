@@ -328,4 +328,5 @@ dialog fieldset { border: 1px solid var(--border); margin: 16px 0; }
 dialog fieldset label { display: block; margin: 8px 0; }
 dialog input[type="radio"] { accent-color: var(--accent); margin-right: 8px; }
 dialog .actions { gap: 8px; }
+dialog .field button { flex: none; white-space: nowrap; }
 dialog input:disabled { opacity: 0.45; }

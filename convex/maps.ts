@@ -6,9 +6,9 @@ import terrains from "./terrains.json";
 import { validateNewMap, mapSlug } from "./newMap";
 
 export const create = mutation({
-  args: { name: v.string(), cols: v.number(), rows: v.number() },
-  handler: async (ctx, { name, cols, rows }) => {
-    name = validateNewMap(name, cols, rows);
+  args: { name: v.string(), cols: v.number(), rows: v.number(), seed: v.number() },
+  handler: async (ctx, { name, cols, rows, seed }) => {
+    name = validateNewMap(name, cols, rows, seed);
     const base = mapSlug(name);
     let slug = base;
     // Indexed reads and insert share a transaction: concurrent creators retry
@@ -20,7 +20,7 @@ export const create = mutation({
     await ctx.db.insert("maps", {
       slug,
       data: {
-        meta: { name, slug, cols, rows, seed: 0, hexMiles: 10,
+        meta: { name, slug, cols, rows, seed, hexMiles: 10,
           layout: "odd-r pointy-top", generator: "editor", generated: new Date().toISOString() },
         terrains,
         counts: Object.fromEntries(terrains.map(t => [t.id, t.id === "ocean_deep" ? cols * rows : 0])),
