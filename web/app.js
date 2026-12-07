@@ -61,7 +61,7 @@ let defOf = {};           // terrain id -> terrain def (color + texture)
 let tokens = [];           // [{_id, name, col, row}] for the selected map
 let selectedTokenId = null;
 let pendingTokenSelect = null;  // id of a token we just added, to select on arrival
-const tokenAnims = new Map();    // token id -> {fromX, fromY, toCol, toRow, start, dur} (world units)
+const tokenAnims = new Map();    // token id -> {fromX, fromY, toCol, toRow, start, dur, shift} (world units)
 const terrainDirty = new Set();  // cells repainted since the cache last synced
 let countsDirty = false;   // legend counts need refreshing
 
@@ -925,11 +925,105 @@ function tokenRadius() {
 
 const TOKEN_FONT = "600 12px system-ui, sans-serif";
 
-// Where a token is drawn: centred on its hex, or partway along the line to
-// it while a move animation is running. (A dragged token stays put; the
+// ---- tokens sharing a hex
+
+// Tokens on the same hex are spread in a small cluster around its centre so
+// each marker can be seen and grabbed: two side by side, three in a
+// triangle, more in a ring. The layout is kept as unit directions per token
+// (zoom-independent); slotSpreadPx scales it for the current zoom.
+let slotCache = { list: null, slots: new Map() };  // token id -> {ux, uy, n, k}
+
+// Outward normals of a pointy-top hex's six edges, to keep markers inside.
+const HEX_NORMALS = [0, 60, 120, 180, 240, 300].map(d =>
+  [Math.cos(d * Math.PI / 180), Math.sin(d * Math.PI / 180)]);
+const SLOT_GAP = 4;  // screen px between neighbouring markers' rims
+
+// Unit directions for n tokens, in reading order (top row first, then left
+// to right) so the oldest token sits top-left.
+function clusterDirs(n) {
+  if (n < 2) return [[0, 0]];
+  const start = n === 3 ? -Math.PI / 2 : -Math.PI / 2 + Math.PI / n;
+  const dirs = [];
+  for (let i = 0; i < n; i++) {
+    const a = start + i * 2 * Math.PI / n;
+    dirs.push([Math.cos(a), Math.sin(a)]);
+  }
+  return dirs.sort((a, b) =>
+    (Math.round(a[1] * 1000) - Math.round(b[1] * 1000)) || a[0] - b[0]);
+}
+
+// Stable order within a hex, the same in every browser: oldest first, ties
+// (or a server without creation times) broken by id.
+function tokenAge(a, b) {
+  const ta = a._creationTime ?? 0, tb = b._creationTime ?? 0;
+  if (ta !== tb) return ta - tb;
+  return a._id < b._id ? -1 : a._id > b._id ? 1 : 0;
+}
+
+// Each token's slot in its hex, recomputed only when the token list changes.
+function tokenSlots() {
+  if (slotCache.list === tokens) return slotCache.slots;
+  const groups = new Map();
+  for (const t of tokens) {
+    const key = t.col + "," + t.row;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(t);
+  }
+  const slots = new Map();
+  for (const g of groups.values()) {
+    g.sort(tokenAge);
+    const dirs = clusterDirs(g.length);
+    // How far the cluster reaches toward the nearest hex edge, per unit of
+    // spread: the spread is capped so the outermost marker stays inside.
+    let k = 0;
+    for (const [x, y] of dirs) {
+      for (const [nx, ny] of HEX_NORMALS) k = Math.max(k, x * nx + y * ny);
+    }
+    g.forEach((t, i) => slots.set(t._id, { ux: dirs[i][0], uy: dirs[i][1], n: g.length, k }));
+  }
+  slotCache = { list: tokens, slots };
+  return slots;
+}
+
+// Screen distance from hex centre to each marker in a cluster of n: enough
+// to keep neighbouring markers apart, but no more than keeps the markers
+// (all but at most half a radius of overhang) inside the hex. When the hex
+// is too small at this zoom the markers spread as far as it allows and
+// overlap a little; zooming in separates them.
+function slotSpreadPx(n, k) {
+  if (n < 2) return 0;
+  const r = tokenRadius() + 1;  // marker plus its dark rim
+  const want = (2 * r + SLOT_GAP) / (2 * Math.sin(Math.PI / n));
+  const inner = view.scale * SQ3 / 2;  // hex centre to edge
+  const room = Math.max(inner - r / 2, inner * 0.5) / k;
+  return Math.min(want, room);
+}
+
+function tokenSlot(t) {
+  return tokenSlots().get(t._id) || null;
+}
+
+// A token's resting place: its hex centre, or its slot when it shares it.
+function tokenHome(t) {
+  const c = worldOf(t.col, t.row);
+  const s = tokenSlot(t);
+  if (!s || s.n < 2) return c;
+  const d = slotSpreadPx(s.n, s.k) / view.scale;
+  return { x: c.x + s.ux * d, y: c.y + s.uy * d };
+}
+
+// Labels point away from the cluster, so a name never runs across a
+// neighbour's marker: tokens on its left side get their label on the left.
+function tokenLabelLeft(t) {
+  const s = tokenSlot(t);
+  return !!s && s.n > 1 && s.ux < -0.01;
+}
+
+// Where a token is drawn: at its home (hex centre or slot), or partway
+// there while a move animation is running. (A dragged token stays put; the
 // ghost follows the pointer instead.)
 function tokenWorld(t, now = performance.now()) {
-  const to = worldOf(t.col, t.row);
+  const to = tokenHome(t);
   const a = tokenAnims.get(t._id);
   if (!a) return to;
   const k = Math.min(1, (now - a.start) / a.dur);
@@ -955,7 +1049,8 @@ function onCanvas(px, py) {
 }
 
 // Slide a token from a world point to its (already updated) hex, over a
-// duration that grows a little with distance.
+// duration that grows a little with distance. The slide ends at the token's
+// home there, so it lands in its slot when the hex is shared.
 function animateToken(id, from, toCol, toRow) {
   const to = worldOf(toCol, toRow);
   const hexes = Math.hypot(to.x - from.x, to.y - from.y) / SQ3;
@@ -963,6 +1058,16 @@ function animateToken(id, from, toCol, toRow) {
   tokenAnims.set(id, {
     fromX: from.x, fromY: from.y, toCol, toRow,
     start: performance.now(), dur: Math.min(800, 150 + 45 * hexes),
+  });
+  scheduleDraw();
+}
+
+// Slide a token that stays on its hex to a new slot there, after another
+// token arrived or left.
+function shiftToken(t, from) {
+  tokenAnims.set(t._id, {
+    fromX: from.x, fromY: from.y, toCol: t.col, toRow: t.row,
+    start: performance.now(), dur: 220, shift: true,
   });
   scheduleDraw();
 }
@@ -997,10 +1102,10 @@ function drawTokenDragLine() {
     const b = d.ok ? hexScreen(d.col, d.row) : { x: d.px, y: d.py };
     segs.push({ a, b, ok: d.ok });
   }
-  for (const id of tokenAnims.keys()) {
+  for (const [id, a] of tokenAnims) {
     const t = tokenById(id);
-    if (!t) continue;
-    segs.push({ a: tokenScreen(t), b: hexScreen(t.col, t.row), ok: true });
+    if (!t || a.shift) continue;
+    segs.push({ a: tokenScreen(t), b: toScreen(tokenHome(t)), ok: true });
   }
   if (!segs.length) return;
   ctx.save();
@@ -1028,7 +1133,7 @@ function drawTokenGhost() {
   const b = d.ok ? hexScreen(d.col, d.row) : { x: d.px, y: d.py };
   ctx.save();
   ctx.globalAlpha = d.ok ? 0.55 : 0.25;
-  drawTokenMarker(d.t, b.x, b.y, tokenRadius(), { label: false });
+  drawTokenMarker(d.t, b.x, b.y, tokenRadius());
   ctx.globalAlpha = 1;
   if (d.ok) {
     const n = hexDistance(d.t.col, d.t.row, d.col, d.row);
@@ -1051,16 +1156,35 @@ function drawTokens() {
   const W = canvas.clientWidth, H = canvas.clientHeight;
   const r = tokenRadius();
   // Selected token on top of the rest; a dragged token on top of everything.
-  const order = visibleTokens().sort((a, b) =>
-    tokenRank(a) - tokenRank(b));
-  for (const t of order) {
+  // Every name label goes down before any marker, so a label can never hide
+  // a marker (in a shared hex or a neighbouring one).
+  const order = [];
+  for (const t of visibleTokens().sort((a, b) => tokenRank(a) - tokenRank(b))) {
     const { x, y } = tokenScreen(t);
-    if (x < -200 || y < -40 || x > W + 40 || y > H + 40) continue;
+    if (x < -200 || y < -40 || x > W + 200 || y > H + 40) continue;
+    order.push({ t, x, y });
+  }
+  for (const { t, x, y } of order) drawTokenLabel(t, x, y, r);
+  for (const { t, x, y } of order) {
     drawTokenMarker(t, x, y, r, { selected: t._id === selectedTokenId });
   }
 }
 
-function drawTokenMarker(t, x, y, r, { selected = false, label = true } = {}) {
+function drawTokenLabel(t, x, y, r) {
+  const left = tokenLabelLeft(t);
+  ctx.textBaseline = "middle";
+  ctx.font = TOKEN_FONT;
+  ctx.textAlign = left ? "right" : "left";
+  const lx = left ? x - r - 5 : x + r + 5;
+  ctx.lineWidth = 4;
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "rgba(8, 12, 20, 0.9)";
+  ctx.strokeText(t.name, lx, y);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(t.name, lx, y);
+}
+
+function drawTokenMarker(t, x, y, r, { selected = false } = {}) {
   ctx.textBaseline = "middle";
   if (selected) {
     ctx.beginPath();
@@ -1092,15 +1216,6 @@ function drawTokenMarker(t, x, y, r, { selected = false, label = true } = {}) {
     ctx.fillStyle = "#ffffff";
     ctx.fillText(Array.from(t.name)[0].toUpperCase(), x, y + 0.5);
   }
-  if (!label) return;
-  ctx.font = TOKEN_FONT;
-  ctx.textAlign = "left";
-  ctx.lineWidth = 4;
-  ctx.lineJoin = "round";
-  ctx.strokeStyle = "rgba(8, 12, 20, 0.9)";
-  ctx.strokeText(t.name, x + r + 5, y);
-  ctx.fillStyle = "#ffffff";
-  ctx.fillText(t.name, x + r + 5, y);
 }
 
 function tokenRank(t) {
@@ -1108,17 +1223,26 @@ function tokenRank(t) {
   return t._id === selectedTokenId ? 1 : 0;
 }
 
-// Topmost token whose marker or name label is under a screen point.
+// Topmost token whose marker or name label is under a screen point. Markers
+// are drawn above all labels, so they win over a label they overlap; among
+// markers, the nearest centre wins, so a token half-covered by a neighbour
+// at low zoom can still be grabbed by its visible side.
 function tokenAt(sx, sy) {
   if (!map) return null;
   const r = tokenRadius();
+  const order = visibleTokens().sort((a, b) => tokenRank(b) - tokenRank(a))
+    .map(t => ({ t, ...tokenScreen(t) }));
+  let best = null, bestD = Infinity;
+  for (const o of order) {
+    const d = Math.hypot(sx - o.x, sy - o.y);
+    if (d <= r + 3 && d < bestD - 0.5) { best = o.t; bestD = d; }
+  }
+  if (best) return best;
   ctx.font = TOKEN_FONT;
-  const order = visibleTokens().sort((a, b) => tokenRank(b) - tokenRank(a));
-  for (const t of order) {
-    const { x, y } = tokenScreen(t);
-    if (Math.hypot(sx - x, sy - y) <= r + 3) return t;
+  for (const { t, x, y } of order) {
     const labelW = ctx.measureText(t.name).width;
-    if (sx >= x + r && sx <= x + r + 5 + labelW + 2 && Math.abs(sy - y) <= 9) return t;
+    const x0 = tokenLabelLeft(t) ? x - r - 5 - labelW - 2 : x + r;
+    if (sx >= x0 && sx <= x0 + 5 + labelW + 2 && Math.abs(sy - y) <= 9) return t;
   }
   return null;
 }
@@ -1129,15 +1253,28 @@ function tokenById(id) {
 
 function applyTokens(list) {
   const prev = new Map(tokens.map(t => [t._id, t]));
+  // Where each token is drawn now and its slot, under the old layout.
+  const oldSlots = tokenSlots();
+  const drawn = new Map(tokens.map(t => [t._id, tokenWorld(t)]));
   tokens = list || [];
-  // Slide any token whose hex changed (a move from another browser, or a
-  // rollback) from wherever it's drawn now, unless it's already heading there.
+  const slots = tokenSlots();
   for (const t of tokens) {
     const p = prev.get(t._id);
-    if (!p || (p.col === t.col && p.row === t.row)) continue;
+    if (!p) continue;
     const a = tokenAnims.get(t._id);
-    if (a && a.toCol === t.col && a.toRow === t.row) continue;
-    animateToken(t._id, tokenWorld(p), t.col, t.row);
+    if (p.col !== t.col || p.row !== t.row) {
+      // Slide any token whose hex changed (a move from another browser, or a
+      // rollback) from wherever it's drawn now, unless it's already heading
+      // there.
+      if (a && a.toCol === t.col && a.toRow === t.row) continue;
+      animateToken(t._id, drawn.get(t._id), t.col, t.row);
+      continue;
+    }
+    // Same hex, new slot (a token arrived or left): shift over to it. A token
+    // still sliding in keeps its slide, which now ends at the new slot.
+    const o = oldSlots.get(t._id), s = slots.get(t._id);
+    if (a && !a.shift) continue;
+    if (o && s && (o.n !== s.n || o.ux !== s.ux || o.uy !== s.uy)) shiftToken(t, drawn.get(t._id));
   }
   if (pendingTokenSelect && tokenById(pendingTokenSelect)) {
     const id = pendingTokenSelect;
