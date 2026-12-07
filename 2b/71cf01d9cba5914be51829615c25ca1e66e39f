@@ -1,0 +1,22 @@
+convex/_generated/api.d.ts
+  h_4d9554034adb05 13,26
+scripts/roads.test.mjs
+  h_4d9554034adb05 1-104
+web/app.js
+  h_4d9554034adb05 3,760-762,769,771-824,826-879
+web/editor.js
+  h_4d9554034adb05 15-17,744-746,749-751,947-951,963,966,970,1000
+web/roads.js
+  h_4d9554034adb05 1-203
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2b71cf01d9cba5914be51829615c25ca1e66e39f",
+  "prompts": {},
+  "humans": {
+    "h_4d9554034adb05": {
+      "author": "Ben Wyrosdick <ben.wyrosdick@gmail.com>"
+    }
+  }
+}
