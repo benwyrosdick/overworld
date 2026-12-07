@@ -1,5 +1,5 @@
 "use strict";
-import { drawRegionLabels, textZoomFactor } from "./region-labels.js";
+import { drawRegionLabels, roadTextZoomFactor, textZoomFactor } from "./region-labels.js";
 import { ConvexClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import {
@@ -829,7 +829,10 @@ function drawRoadLabels() {
   if (!map || view.scale < 2.5) return;
   const s = view.scale;
   const W = canvas.clientWidth, H = canvas.clientHeight;
-  const px = Math.round(Math.min(14, Math.max(10, s * 0.75)));
+  // Road names scale with the zoom on a damped shared factor (see
+  // roadTextZoomFactor): 10px at the reference zoom, growing gently to ~16px
+  // at max zoom, always smaller than the city names beside them.
+  const px = Math.round(10 * roadTextZoomFactor(view));
   ctx.font = `italic ${px}px Georgia, "Times New Roman", serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";

@@ -13,6 +13,14 @@ export function textZoomFactor(view) {
   return Math.min(MAX_ZOOM_FACTOR, Math.max(MIN_ZOOM_FACTOR, view.scale / REFERENCE_SCALE));
 }
 
+// Road names use the same shared factor, damped: the square root grows more
+// gently (at most ~1.58x against the cities' 2.5x), so a road name is always
+// smaller than a city name at the same zoom, and both are 1x at the reference
+// zoom.
+export function roadTextZoomFactor(view) {
+  return Math.sqrt(textZoomFactor(view));
+}
+
 // The on-screen font size (CSS pixels) for a label at the current zoom.
 export function labelFontSize(label, view) {
   return Math.round(label.size * textZoomFactor(view));
