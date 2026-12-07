@@ -1,0 +1,35 @@
+web/app.js
+  s_209798456f1db4::t_b2cd2959444b54 9,21,42,911-916,1210,1319,1342-1375,1473-1481,1908
+convex/schema.ts
+  s_209798456f1db4::t_df1e89d7c3f89e 47-49
+convex/tokens.ts
+  s_209798456f1db4::t_df1e89d7c3f89e 5,43-44,52-54,57,78-83
+  s_209798456f1db4::t_3d492b1430b0f9 55-56
+  s_209798456f1db4::t_b6d1989524b570 84-86
+README.md
+  s_209798456f1db4::t_3aaad5ec8eb283 87-88,90-93,99-103
+convex/tokenColors.ts
+  s_209798456f1db4::t_a1040f3fca4533 1-49
+web/style.css
+  s_209798456f1db4::t_48ae76634bb257 218
+  s_209798456f1db4::t_b2cd2959444b54 208-217,219-220
+web/index.html
+  s_209798456f1db4::t_a88ebf19a143e9 83
+  s_209798456f1db4::t_b2cd2959444b54 71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "50c45eef017507a275810caa2ff3abab58d276a0",
+  "prompts": {},
+  "sessions": {
+    "s_209798456f1db4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b4a08acf-7841-42c8-95c3-a2e3760381cb",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ben Wyrosdick <ben.wyrosdick@gmail.com>"
+    }
+  }
+}
