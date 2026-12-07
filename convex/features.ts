@@ -19,7 +19,10 @@ type StoredRoad = number[][] | (Omit<Road, "id"> & { id?: string });
 
 export const CITY_KINDS = ["capital", "major", "town"];
 export const MAX_NAME_LENGTH = 80;
-// CSS screen pixels, independent of zoom (like city names).
+// A label's size is its text size in CSS pixels at the reference zoom (the
+// app's default view scale); the drawn size scales with the map's zoom from
+// there (see web/region-labels.js). Saved sizes stay comparable: a label
+// saved larger than another draws larger at every zoom.
 export const MIN_LABEL_SIZE = 8;
 export const MAX_LABEL_SIZE = 72;
 export const DEFAULT_LABEL_SIZE = 24;
