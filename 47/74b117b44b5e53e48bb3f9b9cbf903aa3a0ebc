@@ -1,0 +1,22 @@
+README.md
+  h_4d9554034adb05 87-90
+convex/features.ts
+  h_4d9554034adb05 22-25
+scripts/region-labels.test.mjs
+  h_4d9554034adb05 4,50,53,58-81
+web/app.js
+  h_4d9554034adb05 2,885-888,891,909,911
+web/region-labels.js
+  h_4d9554034adb05 2-20,23,29,47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4774b117b44b5e53e48bb3f9b9cbf903aa3a0ebc",
+  "prompts": {},
+  "humans": {
+    "h_4d9554034adb05": {
+      "author": "Ben Wyrosdick <ben.wyrosdick@gmail.com>"
+    }
+  }
+}
