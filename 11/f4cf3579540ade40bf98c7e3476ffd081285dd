@@ -1,0 +1,22 @@
+web/app.js
+  s_0e2e3a42039107::t_103a06077c31c3 64,928-989,993-997,999-1023,1026,1052-1053,1065-1074,1105,1107-1108,1136,1159-1162,1164-1168,1173-1187,1226-1229,1233-1240,1242,1244-1245,1256-1258,1260,1263,1265-1277
+  s_0e2e3a42039107::t_39f8d5c79e9ea6 990-992,998
+convex/tokens.ts
+  s_0e2e3a42039107::t_0690f9a5a24957 41-42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "11f4cf3579540ade40bf98c7e3476ffd081285dd",
+  "prompts": {},
+  "sessions": {
+    "s_0e2e3a42039107": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f493caf4-4247-4736-8d0f-2096623e479b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ben Wyrosdick <ben.wyrosdick@gmail.com>"
+    }
+  }
+}
