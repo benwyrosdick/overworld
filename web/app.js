@@ -1,5 +1,6 @@
 "use strict";
 import { drawRegionLabels, roadTextZoomFactor, textZoomFactor } from "./region-labels.js";
+import { buildCityCellSet, buildRoadGraph, roadBendGeometry, segDist } from "./roads.js";
 import { ConvexClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import {
@@ -756,62 +757,126 @@ function drawRoads() {
 }
 
 // Render hex paths ([[col, row], ...]) as road bands; also used by the
-// editor to preview a road while it is being laid.
+// editor to preview a road while it is being laid. Hexes with two road edges
+// bend along a circular arc tangent to both shared borders; endpoints, cities,
+// and junctions with 3+ road edges meet at the hex centre.
 function drawRoadPaths(paths) {
   const s = view.scale;
   const cols = map.meta.cols, terrain = map.terrain;
   const hatches = new Map();  // terrain id -> Path2D of edge hatch ticks
   const hw = 0.18 * s;        // band half-width
   const tick = 0.045 * s;     // hatch half-length, centered on the band edge
+  const step = 0.18 * s;      // nominal tick spacing along the centerline
 
-  for (const path of paths) {
-    if (path.length < 2) continue;
-    const pts = path.map(cell => {
-      const w = worldOf(cell[0], cell[1]);
-      return [w.x * s + view.offX, w.y * s + view.offY];
-    });
-    for (let i = 0; i < pts.length; i++) {
-      const id = terrain[path[i][1] * cols + path[i][0]];
-      // same mottle levels as the terrain, so the road blends like a wash
-      const fill = shade(roadTint(id).fill,
-                        SHADE_AMTS[mottleLevel(path[i][0], path[i][1])] * 0.5);
-      const [ax, ay] = pts[i];
-      // joint disc: keeps corners rounded where the band kinks
-      ctx.beginPath();
-      ctx.arc(ax, ay, hw, 0, Math.PI * 2);
-      ctx.fillStyle = fill;
-      ctx.fill();
-      if (i < pts.length - 1) {
-        const [bx, by] = pts[i + 1];
-        let dx = bx - ax, dy = by - ay;
-        const len = Math.hypot(dx, dy) || 1;
-        dx /= len; dy /= len;
-        const nx = -dy, ny = dx;  // unit normal across the band
-        // Split each segment at its midpoint: for adjacent hexes that is
-        // exactly their shared border, so a tint change lands on the tile
-        // edge between the two terrains instead of at a hex centre.
-        const mx = (ax + bx) / 2, my = (ay + by) / 2;
-        bandQuad(ax, ay, mx, my, nx, ny, hw, fill);
-        const nid = terrain[path[i + 1][1] * cols + path[i + 1][0]];
-        // always draw the second half so the band stays contiguous; its
-        // fill only differs when the terrain changes at this border
-        bandQuad(mx, my, bx, by, nx, ny, hw,
-                 nid === id ? fill
-                   : shade(roadTint(nid).fill,
-                           SHADE_AMTS[mottleLevel(path[i + 1][0],
-                                                  path[i + 1][1])] * 0.5));
-        // hatched border: short ticks sticking out past each edge
-        const count = Math.max(1, Math.round(len / (0.18 * s)));
+  const graph = buildRoadGraph(paths, cols);
+  const cityCells = buildCityCellSet(map.cities, cols);
+
+  const hatchPath = id => {
+    let p = hatches.get(id);
+    if (!p) { p = new Path2D(); hatches.set(id, p); }
+    return p;
+  };
+
+  const addStraightHatches = (p, ax, ay, bx, by, nx, ny, len) => {
+    const count = Math.max(1, Math.round(len / step));
+    for (let k = 0; k < count; k++) {
+      const f = (k + 0.5) / count;
+      const px = ax + (bx - ax) * f, py = ay + (by - ay) * f;
+      p.moveTo(px + nx * (hw - tick), py + ny * (hw - tick));
+      p.lineTo(px + nx * (hw + tick), py + ny * (hw + tick));
+      p.moveTo(px - nx * (hw - tick), py - ny * (hw - tick));
+      p.lineTo(px - nx * (hw + tick), py - ny * (hw + tick));
+    }
+  };
+
+  const screenPt = (col, row) => {
+    const w = worldOf(col, row);
+    return [w.x * s + view.offX, w.y * s + view.offY];
+  };
+
+  for (const [idx, node] of graph) {
+    const { col, row, neighbors } = node;
+    const id = terrain[idx];
+    // same mottle levels as the terrain, so the road blends like a wash
+    const fill = shade(roadTint(id).fill,
+                       SHADE_AMTS[mottleLevel(col, row)] * 0.5);
+    const [cx, cy] = screenPt(col, row);
+    const p = hatchPath(id);
+
+    if (neighbors.length === 2 && !cityCells.has(idx)) {
+      const [ax, ay] = screenPt(neighbors[0][0], neighbors[0][1]);
+      const [bx, by] = screenPt(neighbors[1][0], neighbors[1][1]);
+      const geom = roadBendGeometry(cx, cy, ax, ay, bx, by, hw + tick);
+      if (geom && geom.kind === "straight") {
+        bandQuad(geom.max, geom.may, geom.mbx, geom.mby, geom.nx, geom.ny, hw, fill);
+        addStraightHatches(p, geom.max, geom.may, geom.mbx, geom.mby, geom.nx, geom.ny, geom.len);
+        continue;
+      }
+      if (geom && geom.kind === "arc") {
+        ctx.beginPath();
+        ctx.arc(geom.ox, geom.oy, geom.radius + hw, geom.a1, geom.a2, geom.ccw);
+        ctx.arc(geom.ox, geom.oy, geom.radius - hw, geom.a2, geom.a1, !geom.ccw);
+        ctx.closePath();
+        ctx.fillStyle = fill;
+        ctx.fill();
+
+        const arcLen = geom.radius * geom.theta;
+        const count = Math.max(1, Math.round(arcLen / step));
         for (let k = 0; k < count; k++) {
-          const t = (k + 0.5) / count;
-          const px = ax + (bx - ax) * t, py = ay + (by - ay) * t;
-          const hid = t < 0.5 ? id : (nid !== id ? nid : id);
-          let p = hatches.get(hid);
-          if (!p) { p = new Path2D(); hatches.set(hid, p); }
-          p.moveTo(px + nx * (hw - tick), py + ny * (hw - tick));
-          p.lineTo(px + nx * (hw + tick), py + ny * (hw + tick));
-          p.moveTo(px - nx * (hw - tick), py - ny * (hw - tick));
-          p.lineTo(px - nx * (hw + tick), py - ny * (hw + tick));
+          const ang = geom.a1 + geom.sweep * ((k + 0.5) / count);
+          const ca = Math.cos(ang), sa = Math.sin(ang);
+          p.moveTo(geom.ox + ca * (geom.radius + hw - tick), geom.oy + sa * (geom.radius + hw - tick));
+          p.lineTo(geom.ox + ca * (geom.radius + hw + tick), geom.oy + sa * (geom.radius + hw + tick));
+          p.moveTo(geom.ox + ca * (geom.radius - hw - tick), geom.oy + sa * (geom.radius - hw - tick));
+          p.lineTo(geom.ox + ca * (geom.radius - hw + tick), geom.oy + sa * (geom.radius - hw + tick));
+        }
+
+        if (geom.dA > geom.t + 1e-3) {
+          bandQuad(geom.max, geom.may, geom.t1x, geom.t1y, geom.n1x, geom.n1y, hw, fill);
+          addStraightHatches(p, geom.max, geom.may, geom.t1x, geom.t1y, geom.n1x, geom.n1y, geom.dA - geom.t);
+        }
+        if (geom.dB > geom.t + 1e-3) {
+          bandQuad(geom.t2x, geom.t2y, geom.mbx, geom.mby, geom.n2x, geom.n2y, hw, fill);
+          addStraightHatches(p, geom.t2x, geom.t2y, geom.mbx, geom.mby, geom.n2x, geom.n2y, geom.dB - geom.t);
+        }
+        continue;
+      }
+    }
+
+    // Endpoints (1 edge), cities, and junctions (3+ edges): meet at the hex centre.
+    ctx.beginPath();
+    ctx.arc(cx, cy, hw, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+
+    const spokes = neighbors.map(([nc, nr]) => {
+      const [nxp, nyp] = screenPt(nc, nr);
+      const mx = (cx + nxp) / 2, my = (cy + nyp) / 2;
+      const dx = mx - cx, dy = my - cy;
+      const len = Math.hypot(dx, dy) || 1;
+      return { mx, my, nx: -dy / len, ny: dx / len, len };
+    });
+
+    for (let j = 0; j < spokes.length; j++) {
+      const sp = spokes[j];
+      bandQuad(cx, cy, sp.mx, sp.my, sp.nx, sp.ny, hw, fill);
+      const count = Math.max(1, Math.round(sp.len / step));
+      for (let k = 0; k < count; k++) {
+        const f = (k + 0.5) / count;
+        const px = cx + (sp.mx - cx) * f, py = cy + (sp.my - cy) * f;
+        for (const side of [1, -1]) {
+          const ex = px + side * sp.nx * hw, ey = py + side * sp.ny * hw;
+          let insideOther = false;
+          for (let m = 0; m < spokes.length; m++) {
+            if (m === j) continue;
+            if (segDist(ex, ey, cx, cy, spokes[m].mx, spokes[m].my) < hw) {
+              insideOther = true;
+              break;
+            }
+          }
+          if (insideOther) continue;
+          p.moveTo(px + side * sp.nx * (hw - tick), py + side * sp.ny * (hw - tick));
+          p.lineTo(px + side * sp.nx * (hw + tick), py + side * sp.ny * (hw + tick));
         }
       }
     }

@@ -12,6 +12,9 @@
 import { applyFeatureOps, normalizeFeatures, MAX_NAME_LENGTH,
   MIN_LABEL_SIZE, MAX_LABEL_SIZE, DEFAULT_LABEL_SIZE } from "../convex/features.ts";
 import { labelBounds } from "./region-labels.js";
+import {
+  buildCityCellSet, buildRoadGraph, distanceToRoadPath, traceRoadPath,
+} from "./roads.js";
 
 // The viewer's state and helpers, handed over by app.js in initEditor (this
 // module doesn't import app.js: Vite's HMR can instantiate one side of an
@@ -738,30 +741,16 @@ function finishRoad() {
 // Nearest road centre-line under the pointer (screen px).
 function roadAt(sx, sy) {
   const s = app.view.scale;
+  const cols = app.map.meta.cols;
+  const graph = buildRoadGraph(app.map.roads.map(r => r.path), cols);
+  const cityCells = buildCityCellSet(app.map.cities, cols);
   let best = null, bestD = Math.max(6, s * 0.3);
   for (const road of app.map.roads) {
-    const p = road.path;
-    for (let i = 0; i < p.length; i++) {
-      const a = app.worldOf(p[i][0], p[i][1]);
-      const ax = a.x * s + app.view.offX, ay = a.y * s + app.view.offY;
-      let d;
-      if (i + 1 < p.length) {
-        const b = app.worldOf(p[i + 1][0], p[i + 1][1]);
-        d = segDist(sx, sy, ax, ay, b.x * s + app.view.offX, b.y * s + app.view.offY);
-      } else {
-        d = Math.hypot(sx - ax, sy - ay);
-      }
-      if (d <= bestD) { best = road; bestD = d; }
-    }
+    const d = distanceToRoadPath(
+      sx, sy, road.path, graph, cityCells, cols, app.worldOf, app.view);
+    if (d <= bestD) { best = road; bestD = d; }
   }
   return best;
-}
-
-function segDist(px, py, ax, ay, bx, by) {
-  const dx = bx - ax, dy = by - ay;
-  const len2 = dx * dx + dy * dy;
-  const t = len2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2)) : 0;
-  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
 }
 
 // ---------------------------------------------------------------- selection panel
@@ -955,12 +944,11 @@ function screenOf(col, row) {
   return [w.x * app.view.scale + app.view.offX, w.y * app.view.scale + app.view.offY];
 }
 
-function strokePolyline(path) {
-  app.ctx.beginPath();
-  path.forEach((cell, i) => {
-    const [x, y] = screenOf(cell[0], cell[1]);
-    if (i) app.ctx.lineTo(x, y); else app.ctx.moveTo(x, y);
-  });
+function strokeRoad(path, allPaths) {
+  const cols = app.map.meta.cols;
+  const graph = buildRoadGraph(allPaths || [path], cols);
+  const cityCells = buildCityCellSet(app.map.cities, cols);
+  traceRoadPath(app.ctx, path, graph, cityCells, cols, app.worldOf, app.view);
   app.ctx.stroke();
 }
 
@@ -972,13 +960,14 @@ export function drawEditorOverlay() {
 
   const item = selectedItem();
   if (item && edit.selected.type === "road") {
+    const allPaths = app.map.roads.map(r => r.path);
     app.ctx.strokeStyle = "rgba(255, 215, 94, 0.35)";
     app.ctx.lineWidth = Math.max(6, 0.5 * s);
-    strokePolyline(item.path);
+    strokeRoad(item.path, allPaths);
     app.ctx.strokeStyle = "#ffd75e";
     app.ctx.lineWidth = 1.5;
     app.ctx.setLineDash([6, 4]);
-    strokePolyline(item.path);
+    strokeRoad(item.path, allPaths);
     app.ctx.setLineDash([]);
   } else if (item && edit.selected.type === "region") {
     app.ctx.save();
@@ -1008,7 +997,7 @@ export function drawEditorOverlay() {
     app.ctx.strokeStyle = "#ffd75e";
     app.ctx.lineWidth = 1.5;
     app.ctx.setLineDash([5, 4]);
-    strokePolyline(path);
+    strokeRoad(path);
     app.ctx.setLineDash([]);
     app.ctx.fillStyle = "#ffd75e";
     for (const m of edit.road.marks) {
