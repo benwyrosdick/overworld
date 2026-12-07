@@ -1416,32 +1416,52 @@ function applyMap(data) {
   editorMapApplied();
 }
 
-function fitView() {
-  if (!map) return;
+// The view that shows the whole map centred in the canvas with a 16px
+// margin. Depends on the current canvas size, so it is recomputed on every
+// call rather than cached (the window may have been resized since).
+function fitLayout() {
   const W = canvas.clientWidth, H = canvas.clientHeight;
-  const cols = map.meta.cols, rows = map.meta.rows;
-  const worldW = SQ3 * (cols + 0.5);
-  const worldH = 1.5 * (rows - 1) + 2;
+  const worldW = SQ3 * (map.meta.cols + 0.5);
+  const worldH = 1.5 * (map.meta.rows - 1) + 2;
   const pad = 16;
   const s = Math.min((W - pad * 2) / worldW, (H - pad * 2) / worldH);
-  view.scale = Math.max(0.05, s);
-  view.offX = (W - worldW * view.scale) / 2;
-  view.offY = (H - worldH * view.scale) / 2 + view.scale;
+  const scale = Math.max(0.05, s);
+  return {
+    scale,
+    offX: (W - worldW * scale) / 2,
+    offY: (H - worldH * scale) / 2 + scale,
+  };
+}
+
+function applyLayout(l) {
+  view.scale = l.scale;
+  view.offX = l.offX;
+  view.offY = l.offY;
   scheduleDraw();
 }
 
-// Zoom-out floor: keep the whole map at least ~240px wide so terrain never
-// blits down to an invisible speck while screen-space overlays remain.
-function minScale() {
-  if (!map) return 0.05;
-  const worldW = SQ3 * (map.meta.cols + 0.5);
-  return Math.max(0.05, 240 / worldW);
+function fitView() {
+  if (!map) return;
+  applyLayout(fitLayout());
 }
 
+const MAX_SCALE = 80;
+
 function zoomAt(mx, my, f) {
-  const ns = Math.min(80, Math.max(minScale(), view.scale * f));
+  const target = view.scale * f;
+  // Zoom-out floor: the Fit zoom, so the map never shrinks past filling the
+  // view. Capped at MAX_SCALE so a tiny map's floor can't exceed the ceiling.
+  const fit = map ? fitLayout() : null;
+  const floor = fit ? Math.min(MAX_SCALE, fit.scale) : 0.05;
+  const ns = Math.min(MAX_SCALE, Math.max(floor, target));
   const af = ns / view.scale;
   if (af === 1) return;
+  if (fit && ns === fit.scale && target <= fit.scale) {
+    // Clamped at the floor: land exactly where Fit would, centred, rather
+    // than wherever zooming around the pointer happens to leave the map.
+    applyLayout(fit);
+    return;
+  }
   view.offX = mx - (mx - view.offX) * af;
   view.offY = my - (my - view.offY) * af;
   view.scale = ns;
