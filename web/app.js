@@ -6,6 +6,7 @@ import {
   editorPointerUp, editorClick, editorDoubleClick, editorKeyDown,
   drawEditorOverlay, editorMapApplied, editorPainting, editorClearSelection,
 } from "./editor.js";
+import { TOKEN_COLORS, effectiveTokenColor } from "../convex/tokenColors.ts";
 
 // Overworld Atlas — hex map viewer: pan, zoom, hover info, route measurement.
 // Maps are loaded and updated through Convex subscriptions.
@@ -17,7 +18,7 @@ const convexUrl = import.meta.env.VITE_CONVEX_URL;
 const client = convexUrl ? new ConvexClient(convexUrl) : null;
 const api = Object.fromEntries(["list", "get", "put", "setTerrain", "editFeatures"].map(
   name => [name, makeFunctionReference(`maps:${name}`)]));
-const tokenApi = Object.fromEntries(["list", "add", "move", "rename", "remove"].map(
+const tokenApi = Object.fromEntries(["list", "add", "move", "rename", "setColor", "remove"].map(
   name => [name, makeFunctionReference(`tokens:${name}`)]));
 let selectedSlug = null;
 let stopMapSubscription = null;
@@ -38,6 +39,7 @@ const tokenEmptyEl = document.getElementById("tokenEmpty");
 const tokenEditorEl = document.getElementById("tokenEditor");
 const tokenNameEl = document.getElementById("tokenName");
 const tokenHexEl = document.getElementById("tokenHex");
+const tokenColorsEl = document.getElementById("tokenColors");
 const tokenErrorEl = document.getElementById("tokenError");
 
 // Unit hex corners, pointy-top: angles 30° + k·60°.
@@ -906,15 +908,12 @@ function drawCities() {
 
 // ---------------------------------------------------------------- tokens
 
-// Distinct, high-contrast marker colors; each token keeps one, picked from a
-// hash of its id so every viewer sees the same color for the same token.
-const TOKEN_COLORS = ["#e5484d", "#3e8eff", "#2fb36d", "#f5a524",
-                      "#a96cff", "#13b5a0", "#ee5fae", "#f76b15"];
-
-function tokenColor(id) {
-  let h = 0;
-  for (let i = 0; i < id.length; i++) h = (Math.imul(h, 31) + id.charCodeAt(i)) | 0;
-  return TOKEN_COLORS[(h >>> 0) % TOKEN_COLORS.length];
+// The one colour lookup for a token, so its marker, drag ghost, list dot and
+// editor swatch always agree: the colour it was given (tokens:add picks an
+// unused one, the editor's swatches change it), or for a token from before
+// colours were stored, the colour hashed from its id that it has always had.
+function tokenColor(t) {
+  return effectiveTokenColor(t);
 }
 
 // Screen-space size with a floor and a ceiling, so a token stays a readable
@@ -1208,7 +1207,7 @@ function drawTokenMarker(t, x, y, r, { selected = false } = {}) {
   ctx.fill();
   ctx.beginPath();
   ctx.arc(x, y, r * 0.72, 0, Math.PI * 2);
-  ctx.fillStyle = tokenColor(t._id);
+  ctx.fillStyle = tokenColor(t);
   ctx.fill();
   if (r >= 10) {
     ctx.font = `700 ${Math.round(r * 0.9)}px system-ui, sans-serif`;
@@ -1317,7 +1316,7 @@ function renderTokenPanel({ syncName = false } = {}) {
     li.classList.toggle("active", t._id === selectedTokenId);
     const dot = document.createElement("span");
     dot.className = "tokdot";
-    dot.style.background = tokenColor(t._id);
+    dot.style.background = tokenColor(t);
     const nm = document.createElement("span");
     nm.className = "tokname";
     nm.textContent = t.name;
@@ -1340,6 +1339,40 @@ function renderTokenPanel({ syncName = false } = {}) {
   if (syncName || document.activeElement !== tokenNameEl) tokenNameEl.value = sel.name;
   const id = inMap(sel.col, sel.row) ? map.terrain[sel.row * map.meta.cols + sel.col] : null;
   tokenHexEl.textContent = `${sel.col}, ${sel.row}` + (id ? ` · ${nameOf[id] || id}` : "");
+  const color = tokenColor(sel);
+  for (const b of tokenColorsEl.children) {
+    const on = b.dataset.color === color;
+    b.classList.toggle("selected", on);
+    b.setAttribute("aria-checked", String(on));
+    b.tabIndex = on ? 0 : -1;
+  }
+}
+
+// One swatch per palette colour, built once; renderTokenPanel marks the
+// selected token's. A radio group: arrows move between swatches.
+function buildColorSwatches() {
+  for (const { hex, name } of TOKEN_COLORS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "colorswatch";
+    b.dataset.color = hex;
+    b.style.background = hex;
+    b.title = name;
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-label", name);
+    b.addEventListener("click", () => setTokenColor(hex));
+    tokenColorsEl.appendChild(b);
+  }
+  tokenColorsEl.addEventListener("keydown", (e) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const all = [...tokenColorsEl.children];
+    const i = all.indexOf(document.activeElement);
+    const next = all[(Math.max(0, i) + step + all.length) % all.length];
+    next.focus();
+    setTokenColor(next.dataset.color);
+  });
 }
 
 function centreOn(col, row) {
@@ -1435,6 +1468,15 @@ function renameToken() {
   const id = t._id;
   tokenMutation("rename", { id, name },
     list => list.map(x => x._id === id ? { ...x, name } : x));
+}
+
+function setTokenColor(color) {
+  const t = tokenById(selectedTokenId);
+  if (!t || tokenColor(t) === color) return;
+  showTokenError("");
+  const id = t._id;
+  tokenMutation("setColor", { id, color },
+    list => list.map(x => x._id === id ? { ...x, color } : x));
 }
 
 function deleteToken() {
@@ -1863,6 +1905,7 @@ document.getElementById("fitBtn").addEventListener("click", fitView);
 document.getElementById("clearPins").addEventListener("click", clearPins);
 addTokenBtn.addEventListener("click", addToken);
 document.getElementById("tokenDelete").addEventListener("click", deleteToken);
+buildColorSwatches();
 tokenNameEl.addEventListener("change", renameToken);
 tokenNameEl.addEventListener("keydown", (e) => {
   if (e.key === "Enter") {

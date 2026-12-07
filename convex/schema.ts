@@ -44,5 +44,8 @@ export default defineSchema({
     name: v.string(),
     col: v.number(),
     row: v.number(),
+    // A TOKEN_COLORS hex. Optional: tokens created before colours were stored
+    // have none and keep the colour hashed from their id (tokenColors.ts).
+    color: v.optional(v.string()),
   }).index("by_slug", ["slug"]),
 });
