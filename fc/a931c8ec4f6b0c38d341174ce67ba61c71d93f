@@ -1,0 +1,16 @@
+web/app.js
+  h_4d9554034adb05 3-5,788,793-814,816-820,832,836-848,863-864,870-887
+web/roads.js
+  h_4d9554034adb05 4-7,115-117,120,129-130,141-175,180-188,208-209,224,229-231,234-274,301,305-307,309-323,331,351-352,354-356,361,378,400-401,404-409
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fca931c8ec4f6b0c38d341174ce67ba61c71d93f",
+  "prompts": {},
+  "humans": {
+    "h_4d9554034adb05": {
+      "author": "Ben Wyrosdick <ben.wyrosdick@gmail.com>"
+    }
+  }
+}
