@@ -10,6 +10,7 @@
 
 import type * as features from "../features.js";
 import type * as maps from "../maps.js";
+import type * as tokenColors from "../tokenColors.js";
 import type * as tokens from "../tokens.js";
 
 import type {
@@ -21,6 +22,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   features: typeof features;
   maps: typeof maps;
+  tokenColors: typeof tokenColors;
   tokens: typeof tokens;
 }>;
 
