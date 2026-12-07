@@ -1,5 +1,5 @@
 "use strict";
-import { drawRegionLabels } from "./region-labels.js";
+import { drawRegionLabels, textZoomFactor } from "./region-labels.js";
 import { ConvexClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import {
@@ -882,9 +882,13 @@ function drawCities() {
   if (!map || !map.cities) return;
   const s = view.scale;
   const W = canvas.clientWidth, H = canvas.clientHeight;
+  // City names scale with the zoom like region labels: the base 11px is the
+  // size at the reference zoom, grown or shrunk by the same clamped factor.
+  const px = Math.round(11 * textZoomFactor(view));
+  const gap = Math.max(4, px * 0.35);
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
-  ctx.font = "11px system-ui, sans-serif";
+  ctx.font = `${px}px system-ui, sans-serif`;
   for (const city of map.cities) {
     const w = worldOf(city.col, city.row);
     const X = w.x * s + view.offX;
@@ -902,9 +906,9 @@ function drawCities() {
     ctx.fill();
     ctx.lineWidth = 3;
     ctx.strokeStyle = "rgba(244, 238, 222, 0.85)";
-    ctx.strokeText(city.name, X + rad + 4, Y);
+    ctx.strokeText(city.name, X + rad + gap, Y);
     ctx.fillStyle = "#2a2d33";
-    ctx.fillText(city.name, X + rad + 4, Y);
+    ctx.fillText(city.name, X + rad + gap, Y);
   }
 }
 

@@ -84,8 +84,10 @@ edit persists them.
 
 Region labels are stored with the map as `regionLabels` entries
 `{ id, name, col, row, size }`; older maps default to an empty list.
-Positions anchor to hex centers during pan and zoom. Size is in CSS screen
-pixels, independent of zoom, like city names. Labels remain visible outside
+Positions anchor to hex centers during pan and zoom. A label's size is its
+text size at the reference zoom (view scale 8); the drawn size scales with
+the map's zoom, clamped to readable limits, so labels saved at different
+sizes keep their relative order. Labels remain visible outside
 Edit mode and are included in JSON exports.
 
 Region-label regression checks (Node 22.18+):
