@@ -1,0 +1,19 @@
+convex/_generated/api.d.ts
+  s_faec571cbcf880::t_b0316e40955383 13,25
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7d9038bb1bd7a392ad6e46f6e4c702f315bdcd3a",
+  "prompts": {},
+  "sessions": {
+    "s_faec571cbcf880": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c1980b03-708d-42eb-8b63-29ecb70c87d3",
+        "model": "unknown"
+      },
+      "human_author": "Ben Wyrosdick <ben.wyrosdick@gmail.com>"
+    }
+  }
+}
