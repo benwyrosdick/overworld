@@ -32,6 +32,13 @@ Production builds need that deployment's `VITE_CONVEX_URL`.
 - `maps:get` subscribes to the selected map. Cities and roads always come
   back with an `id`, and roads as `{ id, name?, path }`.
 - `maps:put` imports or replaces a map by slug.
+- **New map…** creates a persistent Deep Ocean map with a name and size:
+  Small 120×90, Medium 140×100 (default), Large 160×110, or custom whole
+  numbers (width 10–200, height 10–150). Names must be nonblank, up to 80 characters.
+  `maps:create` validates on the server and allocates a unique slug atomically
+  (`sunken-isles`, `sunken-isles-2`, …), never replacing an existing map.
+  New maps appear live in every client's picker. The shared palette lives in
+  `convex/terrains.json`, used by both creation and `generate.py`.
 - `maps:setTerrain` atomically applies `{ col, row, terrain }` cell edits
   and updates counts.
 - `maps:editFeatures` applies city/road ops (`upsertCity`, `deleteCity`,
@@ -54,6 +61,11 @@ model, so anyone who can open the viewer can edit. Authentication and
 per-map permissions are still to come.
 
 ## Edit mode
+
+Creating a **New map…** opens it fitted to the window with Paint active and
+empty undo/redo history. All terrains are available; the map starts entirely
+Deep Ocean, without cities, roads, region labels or tokens. **Export JSON**
+works with **Open…** or, after saving the file in `maps/`, `npm run maps:import`.
 
 Press **E** (or tick **Edit**) to edit the selected map. Tools:
 

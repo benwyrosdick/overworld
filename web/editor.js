@@ -361,6 +361,11 @@ export function editorPainting() {
   return edit.active && !edit.space && edit.tool === "paint";
 }
 
+export function startNewMapEditing() {
+  setTool("paint");
+  setEditActive(true);
+}
+
 // A token was selected: drop the city/road selection.
 export function editorClearSelection() {
   if (edit.selected) select(null);

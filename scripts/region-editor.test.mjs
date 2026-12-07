@@ -100,4 +100,19 @@ test("region editor respects mode, autosaves, renames, resizes, drags and undoes
   assert.equal(editor.editorPointerDown({ button: 0 }, { col: 3, row: 4 }, 60, 80), false);
   assert.equal(editor.editorClick({ col: 2, row: 2 }, 40, 40), false);
   assert.equal(stored.regionLabels.length, 2);
+  // A newly created map must discard the previous map's history and switch
+  // from Region back to Paint, even when the old editor was already active.
+  editor.setEditActive(true);
+  host.selectedSlug = "new-ocean-map";
+  host.map = {
+    ...structuredClone(data), cities: [], roads: [], regionLabels: [],
+    terrain: Array(900).fill("ocean_deep"),
+  };
+  editor.editorMapApplied();
+  editor.startNewMapEditing();
+  assert.equal(editor.editorPainting(), true);
+  assert.equal(elements.get("undoBtn").disabled, true);
+  assert.equal(elements.get("redoBtn").disabled, true);
+  assert.equal(elements.get("editToggle").checked, true);
+  assert.equal(elements.get("editPanel").hidden, false);
 });

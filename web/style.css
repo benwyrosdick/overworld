@@ -313,3 +313,19 @@ button:disabled { opacity: 0.5; cursor: default; }
   gap: 6px;
 }
 .warn { color: #f0b35e; }
+
+dialog {
+  width: min(440px, calc(100% - 32px));
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--fg);
+}
+dialog::backdrop { background: rgba(0, 0, 0, 0.65); }
+dialog h2 { font-size: 15px; margin-bottom: 18px; }
+dialog fieldset { border: 1px solid var(--border); margin: 16px 0; }
+dialog fieldset label { display: block; margin: 8px 0; }
+dialog input[type="radio"] { accent-color: var(--accent); margin-right: 8px; }
+dialog .actions { gap: 8px; }
+dialog input:disabled { opacity: 0.45; }

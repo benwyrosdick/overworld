@@ -2,6 +2,35 @@ import { queryGeneric as query, mutationGeneric as mutation } from "convex/serve
 import { v } from "convex/values";
 import { mapData, city, road, regionLabel } from "./schema";
 import { normalizeFeatures, applyFeatureOps } from "./features";
+import terrains from "./terrains.json";
+import { validateNewMap, mapSlug } from "./newMap";
+
+export const create = mutation({
+  args: { name: v.string(), cols: v.number(), rows: v.number() },
+  handler: async (ctx, { name, cols, rows }) => {
+    name = validateNewMap(name, cols, rows);
+    const base = mapSlug(name);
+    let slug = base;
+    // Indexed reads and insert share a transaction: concurrent creators retry
+    // rather than ever replacing a map (unlike the import-only put mutation).
+    for (let n = 2; await ctx.db.query("maps")
+      .withIndex("by_slug", q => q.eq("slug", slug)).unique(); n++) {
+      slug = `${base}-${n}`;
+    }
+    await ctx.db.insert("maps", {
+      slug,
+      data: {
+        meta: { name, slug, cols, rows, seed: 0, hexMiles: 10,
+          layout: "odd-r pointy-top", generator: "editor", generated: new Date().toISOString() },
+        terrains,
+        counts: Object.fromEntries(terrains.map(t => [t.id, t.id === "ocean_deep" ? cols * rows : 0])),
+        terrain: JSON.stringify(Array(cols * rows).fill("ocean_deep")),
+        cities: [], roads: [], regionLabels: [],
+      },
+    });
+    return slug;
+  },
+});
 
 export const list = query({
   args: {},
