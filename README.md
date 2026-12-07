@@ -84,15 +84,23 @@ Tokens mark where a player or the party is. **+ Token** places one at the
 centre of the view (on the nearest free hex) named "Party", then "Player 1",
 "Player 2"… Drag a token to move it; it snaps to the hex under the pointer,
 and drops off the map are discarded. Click a token (or its entry in the
-sidebar) to select it, rename it in the sidebar, or delete it with
-**Delete token** / <kbd>Del</kbd>.
+sidebar) to select it, rename it or pick its colour in the sidebar, or
+delete it with **Delete token** / <kbd>Del</kbd>.
 
-Tokens live in their own `tokens` table (`{ slug, name, col, row }`, indexed
+Each new token gets a colour no other token on the map is using, while any
+of the eight palette colours are free; after that, the least-used one.
+
+Tokens live in their own `tokens` table (`{ slug, name, col, row, color? }`, indexed
 by map slug), so moving one never rewrites the map document:
 
 - `tokens:list` subscribes to a map's tokens.
 - `tokens:add`, `tokens:move`, `tokens:rename`, `tokens:remove` validate the
   hex against the map's dimensions and reject empty names server-side.
+- `tokens:add` picks the new token's colour itself, so two adds at once
+  can't both take the same free colour; `tokens:setColor` accepts only
+  palette colours. Tokens from before colours were stored have no `color`
+  and keep the one hashed from their id (`convex/tokenColors.ts`), which
+  `tokens:list` returns as their colour.
 
 The viewer applies token changes optimistically, so they show at once and
 roll back if the server rejects them.

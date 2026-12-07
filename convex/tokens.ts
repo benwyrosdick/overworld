@@ -2,6 +2,7 @@ import { queryGeneric as query, mutationGeneric as mutation } from "convex/serve
 import type { GenericMutationCtx, GenericDataModel } from "convex/server";
 import { v } from "convex/values";
 import type { GenericId } from "convex/values";
+import { effectiveTokenColor, isTokenColor, pickTokenColor } from "./tokenColors";
 
 // Map tokens: markers showing where a player or the party is. Each token
 // belongs to one map (by slug) and lives in its own row, so moving one is a
@@ -39,7 +40,8 @@ export const list = query({
   handler: async (ctx, { slug }) =>
     (await ctx.db.query("tokens").withIndex("by_slug", q => q.eq("slug", slug)).collect())
       .map(t => ({ _id: t._id, _creationTime: t._creationTime,
-                   name: t.name, col: t.col, row: t.row })),
+                   name: t.name, col: t.col, row: t.row,
+                   color: effectiveTokenColor(t as { _id: string; color?: string }) })),
 });
 
 export const add = mutation({
@@ -47,7 +49,12 @@ export const add = mutation({
   handler: async (ctx, { slug, name, col, row }) => {
     const clean = cleanName(name);
     await checkHex(ctx, slug, col, row);
-    return await ctx.db.insert("tokens", { slug, name: clean, col, row });
+    // Picked here rather than by the client: the read of this map's tokens is
+    // part of the mutation, so two adds at once conflict and the retried one
+    // sees the other's colour instead of taking the same "free" one.
+    const others = await ctx.db.query("tokens").withIndex("by_slug", q => q.eq("slug", slug)).collect();
+    const color = pickTokenColor(others as unknown as { _id: string; color?: string }[]);
+    return await ctx.db.insert("tokens", { slug, name: clean, col, row, color });
   },
 });
 
@@ -65,6 +72,15 @@ export const rename = mutation({
   handler: async (ctx, { id, name }) => {
     const token = await getToken(ctx, id);
     await ctx.db.patch(token._id, { name: cleanName(name) });
+  },
+});
+
+export const setColor = mutation({
+  args: { id: v.id("tokens"), color: v.string() },
+  handler: async (ctx, { id, color }) => {
+    if (!isTokenColor(color)) throw new Error("Token colour is not in the palette");
+    const token = await getToken(ctx, id);
+    await ctx.db.patch(token._id, { color });
   },
 });
 

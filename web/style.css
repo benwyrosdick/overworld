@@ -205,6 +205,19 @@ h2 {
   font: inherit;
 }
 .field input:focus { outline: none; border-color: var(--accent); }
+#tokenColors { display: flex; flex-wrap: wrap; gap: 5px; }
+.colorswatch {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  cursor: pointer;
+}
+.colorswatch:hover { border-color: #fff; transform: scale(1.12); }
+.colorswatch.selected { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 0 0 3px var(--accent); }
+.colorswatch:focus-visible { outline: 2px solid var(--fg); outline-offset: 3px; }
 .actions { display: flex; justify-content: flex-end; }
 button.danger:hover { border-color: #ff6b6b; color: #ffb3b3; }
 .error { color: #ff8a8a; margin-bottom: 8px; }
