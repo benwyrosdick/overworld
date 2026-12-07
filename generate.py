@@ -11,6 +11,12 @@ Terrain model:
   * a radial edge mask guarantees ocean borders around the map edge
   * land is classified by latitude (temperature) x moisture, with
     hills/mountains cut out by high-frequency elevation noise
+
+Cities are {"name", "col", "row", "kind"}; roads are {"path": [[col, row],
+...]} plus an optional "name" (older files store a road as the bare path
+list, which is still accepted). Convex adds an "id" to each city and road
+so the editor can address them; Export JSON in the editor writes this same
+format, ready for `npm run maps:import` or the viewer's Open… button.
 """
 import argparse
 import json
@@ -230,7 +236,7 @@ def build_roads(cities, terrain, cols, rows, rng):
                       (cities[i]["col"], cities[i]["row"]),
                       (cities[j]["col"], cities[j]["row"]), rng)
         if p:
-            roads.append(p)
+            roads.append({"path": p})
     return roads
 
 

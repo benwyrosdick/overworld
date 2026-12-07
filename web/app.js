@@ -1,15 +1,21 @@
 "use strict";
 import { ConvexClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
+import {
+  initEditor, setEditActive, editorPointerDown, editorPointerMove,
+  editorPointerUp, editorClick, editorDoubleClick, editorKeyDown,
+  drawEditorOverlay, editorMapApplied, editorPainting, editorClearSelection,
+} from "./editor.js";
 
 // Overworld Atlas — hex map viewer: pan, zoom, hover info, route measurement.
 // Maps are loaded and updated through Convex subscriptions.
+// Edit mode lives in editor.js; initEditor() below hands it the viewer state.
 
 const SQ3 = Math.sqrt(3);
 const MAPS = {};
 const convexUrl = import.meta.env.VITE_CONVEX_URL;
 const client = convexUrl ? new ConvexClient(convexUrl) : null;
-const api = Object.fromEntries(["list", "get", "put"].map(
+const api = Object.fromEntries(["list", "get", "put", "setTerrain", "editFeatures"].map(
   name => [name, makeFunctionReference(`maps:${name}`)]));
 const tokenApi = Object.fromEntries(["list", "add", "move", "rename", "remove"].map(
   name => [name, makeFunctionReference(`tokens:${name}`)]));
@@ -55,6 +61,8 @@ let defOf = {};           // terrain id -> terrain def (color + texture)
 let tokens = [];           // [{_id, name, col, row}] for the selected map
 let selectedTokenId = null;
 let pendingTokenSelect = null;  // id of a token we just added, to select on arrival
+const terrainDirty = new Set();  // cells repainted since the cache last synced
+let countsDirty = false;   // legend counts need refreshing
 
 // ---------------------------------------------------------------- coordinates
 
@@ -63,12 +71,8 @@ function worldOf(col, row) {
   return { x: SQ3 * (col + 0.5 * (row & 1)), y: 1.5 * row };
 }
 
-// Screen px -> hex coords (odd-r offset), via pointy-top axial + cube rounding.
-function screenToHex(sx, sy) {
-  const wx = (sx - view.offX) / view.scale;
-  const wy = (sy - view.offY) / view.scale;
-  const fq = (SQ3 / 3) * wx - wy / 3;
-  const fr = (2 / 3) * wy;
+// Fractional axial (q, r) -> nearest odd-r offset cell, via cube rounding.
+function roundAxial(fq, fr) {
   const x = fq, z = fr, y = -x - z;
   let rx = Math.round(x), ry = Math.round(y), rz = Math.round(z);
   const dx = Math.abs(rx - x), dy = Math.abs(ry - y), dz = Math.abs(rz - z);
@@ -78,6 +82,43 @@ function screenToHex(sx, sy) {
   const row = rz;
   const col = rx + (row - (row & 1)) / 2;
   return { col, row };
+}
+
+// Screen px -> hex coords (odd-r offset), via pointy-top axial + cube rounding.
+function screenToHex(sx, sy) {
+  const wx = (sx - view.offX) / view.scale;
+  const wy = (sy - view.offY) / view.scale;
+  return roundAxial((SQ3 / 3) * wx - wy / 3, (2 / 3) * wy);
+}
+
+// Contiguous hex cells on the straight line from one cell to another,
+// both ends included (cube lerp; the nudge breaks ties consistently).
+function hexLine(c1, r1, c2, r2) {
+  const n = hexDistance(c1, r1, c2, r2);
+  const q1 = c1 - (r1 - (r1 & 1)) / 2 + 1e-6, s1 = r1 + 2e-6;
+  const q2 = c2 - (r2 - (r2 & 1)) / 2 + 1e-6, s2 = r2 + 2e-6;
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const t = n ? i / n : 0;
+    const h = roundAxial(q1 + (q2 - q1) * t, s1 + (s2 - s1) * t);
+    out.push([h.col, h.row]);
+  }
+  return out;
+}
+
+// In-map cells within `radius` hexes of a cell (radius 0 = the cell itself).
+function hexesWithin(col, row, radius) {
+  const out = [];
+  const q0 = col - (row - (row & 1)) / 2;
+  for (let dr = -radius; dr <= radius; dr++) {
+    const lo = Math.max(-radius, -dr - radius), hi = Math.min(radius, -dr + radius);
+    const r = row + dr;
+    for (let dq = lo; dq <= hi; dq++) {
+      const c = q0 + dq + (r - (r & 1)) / 2;
+      if (inMap(c, r)) out.push([c, r]);
+    }
+  }
+  return out;
 }
 
 // Hex distance between two odd-r offset cells (via axial cube distance).
@@ -109,7 +150,17 @@ let terrainCache = null;
 
 function cachedTerrain() {
   if (terrainCache && terrainCache.map === map &&
-      terrainCache.focus === focusTerrain) return terrainCache;
+      terrainCache.focus === focusTerrain) {
+    if (!terrainDirty.size) return terrainCache;
+    // Painting over the raster only works while fills are opaque; with a
+    // legend focus (translucent fills) or a huge change, rebuild instead.
+    if (!focusTerrain && terrainDirty.size <= 4000) {
+      patchTerrainCache(terrainCache, terrainDirty);
+      terrainDirty.clear();
+      return terrainCache;
+    }
+  }
+  terrainDirty.clear();
   const worldW = SQ3 * (map.meta.cols + 0.5);
   const worldH = 1.5 * (map.meta.rows - 1) + 2;
   // Bound both memory and texture dimensions; request CPU backing rather
@@ -136,6 +187,50 @@ function cachedTerrain() {
   return cache;
 }
 
+// Re-render just the edited cells into the cached raster: clip to those cells
+// plus one ring (their seams and glyphs bleed into neighbours) and redraw a
+// slightly larger block so everything that reaches into the clip is repainted.
+function patchTerrainCache(cache, cells) {
+  const g = cache.image.getContext("2d");
+  const s = cache.scale, offX = SQ3 * s / 2, offY = s;
+  const cols = map.meta.cols, rows = map.meta.rows;
+  const clip = new Path2D();
+  const seen = new Set();
+  let r0 = Infinity, r1 = -Infinity, c0 = Infinity, c1 = -Infinity;
+  for (const idx of cells) {
+    for (const [c, r] of hexesWithin(idx % cols, (idx / cols) | 0, 1)) {
+      const k = r * cols + c;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const w = worldOf(c, r);
+      addHexPath(clip, w.x * s + offX, w.y * s + offY, s);
+      if (r < r0) r0 = r;
+      if (r > r1) r1 = r;
+      if (c < c0) c0 = c;
+      if (c > c1) c1 = c;
+    }
+  }
+  if (!seen.size) return;
+  g.save();
+  g.clip(clip);
+  drawTerrainRange(g, s, offX, offY,
+    Math.max(0, r0 - 2), Math.min(rows - 1, r1 + 2),
+    Math.max(0, c0 - 2), Math.min(cols - 1, c1 + 2));
+  g.restore();
+}
+
+// The single write path for terrain edits: keeps counts and the raster cache
+// in sync with map.terrain.
+function setTerrainAt(idx, id) {
+  const old = map.terrain[idx];
+  if (old === id) return;
+  map.terrain[idx] = id;
+  map.counts[old] = (map.counts[old] || 0) - 1;
+  map.counts[id] = (map.counts[id] || 0) + 1;
+  terrainDirty.add(idx);
+  countsDirty = true;
+}
+
 function draw() {
   const W = canvas.clientWidth, H = canvas.clientHeight;
   const dpr = window.devicePixelRatio || 1;
@@ -159,36 +254,44 @@ function draw() {
     drawTerrain(ctx, view, W, H);
   }
   drawRoads();
+  drawRoadLabels();
   drawCities();
+  drawEditorOverlay();
   drawHover();
   drawPins();
   drawTokens();
+  if (countsDirty) updateLegendCounts();
 }
 
 function drawTerrain(ctx, view, W, H) {
   const s = view.scale, cols = map.meta.cols, rows = map.meta.rows;
-  const terrain = map.terrain;
 
   // Visible world rect, then cull to row/column ranges with a margin.
   const wx0 = -view.offX / s, wy0 = -view.offY / s;
   const wx1 = (W - view.offX) / s, wy1 = (H - view.offY) / s;
-  const r0 = Math.max(0, Math.floor(wy0 / 1.5) - 1);
-  const r1 = Math.min(rows - 1, Math.ceil(wy1 / 1.5) + 1);
+  drawTerrainRange(ctx, s, view.offX, view.offY,
+    Math.max(0, Math.floor(wy0 / 1.5) - 1),
+    Math.min(rows - 1, Math.ceil(wy1 / 1.5) + 1),
+    Math.max(0, Math.floor(wx0 / SQ3 - 0.5) - 1),
+    Math.min(cols - 1, Math.ceil(wx1 / SQ3) + 1));
+}
+
+// Terrain fills, seams and glyphs for the cell block rows r0..r1 × cols c0..c1.
+function drawTerrainRange(ctx, s, offX, offY, r0, r1, c0, c1) {
+  const cols = map.meta.cols, terrain = map.terrain;
 
   // Batch hexes by (terrain, mottle level) into Path2D objects: the per-hex
   // tint jitter gives a hand-painted feel while keeping the fill count low.
   const paths = new Map();
   for (let r = r0; r <= r1; r++) {
     const half = 0.5 * (r & 1);
-    const cy = 1.5 * r * s + view.offY;
-    const c0 = Math.max(0, Math.floor(wx0 / SQ3 - half) - 1);
-    const c1 = Math.min(cols - 1, Math.ceil(wx1 / SQ3 - half) + 1);
+    const cy = 1.5 * r * s + offY;
     for (let c = c0; c <= c1; c++) {
       const id = terrain[r * cols + c];
       const key = id + "|" + mottleLevel(c, r);
       let p = paths.get(key);
       if (!p) { p = new Path2D(); paths.set(key, p); }
-      addHexPath(p, SQ3 * (c + half) * s + view.offX, cy, s);
+      addHexPath(p, SQ3 * (c + half) * s + offX, cy, s);
     }
   }
 
@@ -203,9 +306,8 @@ function drawTerrain(ctx, view, W, H) {
 
   // Ink only the seams where terrain changes (not the hex grid itself),
   // then scatter the hand-drawn glyphs on top so regions blend together.
-  if (!focusTerrain) strokeTerrainEdges(ctx, s, view.offX, view.offY, r0, r1);
-  drawGlyphLayer(ctx, s, view.offX, view.offY, r0, r1);
-
+  if (!focusTerrain) strokeTerrainEdges(ctx, s, offX, offY, r0, r1, c0, c1);
+  drawGlyphLayer(ctx, s, offX, offY, r0, r1, c0, c1);
 }
 
 function addHexPath(p, cx, cy, s) {
@@ -409,16 +511,16 @@ function glyphKindOf(def) {
 function fillShade(id, lvl) {
   const def = defOf[id];
   if (!def) return "#e05577";
-  if (!def.shades) {
-    def.shades = SHADE_AMTS.map(a => shade(def.color, a));
+  if (!def._shades) {
+    def._shades = SHADE_AMTS.map(a => shade(def.color, a));
   }
-  return def.shades[lvl];
+  return def._shades[lvl];
 }
 
 // Collect the shared edges of hex pairs whose terrain differs (E, SE and SW
 // are checked per hex, so every seam is inked exactly once), grouped by the
 // pair of terrains it borders.
-function collectTerrainEdges(s, offX, offY, r0, r1) {
+function collectTerrainEdges(s, offX, offY, r0, r1, c0, c1) {
   const groups = new Map();
   const cols = map.meta.cols, rows = map.meta.rows;
   const terrain = map.terrain;
@@ -426,7 +528,7 @@ function collectTerrainEdges(s, offX, offY, r0, r1) {
     const odd = r & 1;
     const seC = odd ? 1 : 0, swC = odd ? 0 : -1;
     const cy = 1.5 * r * s + offY;
-    for (let c = 0; c < cols; c++) {
+    for (let c = c0; c <= c1; c++) {
       const id = terrain[r * cols + c];
       const cx = SQ3 * (c + 0.5 * odd) * s + offX;
       // E, SE, SW seams; each shared seam is inked exactly once
@@ -463,8 +565,8 @@ function edgeSegment(p, cx, cy, s, k1, k2) {
   p.lineTo(cx + CORNER_X[k2] * s, cy + CORNER_Y[k2] * s);
 }
 
-function strokeTerrainEdges(c, s, offX, offY, r0, r1) {
-  const groups = collectTerrainEdges(s, offX, offY, r0, r1);
+function strokeTerrainEdges(c, s, offX, offY, r0, r1, c0, c1) {
+  const groups = collectTerrainEdges(s, offX, offY, r0, r1, c0, c1);
   c.lineWidth = Math.max(1, Math.min(2.2, s * 0.14));
   c.lineJoin = "round";
   c.globalAlpha = EDGE_ALPHA;
@@ -479,15 +581,12 @@ function strokeTerrainEdges(c, s, offX, offY, r0, r1) {
 }
 
 // Scatter the glyph set for every visible hex of a textured terrain.
-function drawGlyphLayer(c, s, offX, offY, r0, r1) {
+function drawGlyphLayer(c, s, offX, offY, r0, r1, c0, c1) {
   if (!map) return;
   const cols = map.meta.cols, terrain = map.terrain;
   for (let r = r0; r <= r1; r++) {
     const half = 0.5 * (r & 1);
     const cy = 1.5 * r * s + offY;
-    const width = c === ctx ? canvas.clientWidth : c.canvas.width;
-    const c0 = Math.max(0, Math.floor(-offX / (SQ3 * s) - half) - 1);
-    const c1 = Math.min(cols - 1, Math.ceil((width - offX) / (SQ3 * s) - half) + 1);
     for (let col = c0; col <= c1; col++) {
       const id = terrain[r * cols + col];
       const def = defOf[id];
@@ -641,14 +740,20 @@ function roadTint(id) {
 }
 
 function drawRoads() {
-  if (!map || !map.roads || !map.roads.length) return;
+  if (!map || !map.roads.length) return;
+  drawRoadPaths(map.roads.map(road => road.path));
+}
+
+// Render hex paths ([[col, row], ...]) as road bands; also used by the
+// editor to preview a road while it is being laid.
+function drawRoadPaths(paths) {
   const s = view.scale;
   const cols = map.meta.cols, terrain = map.terrain;
   const hatches = new Map();  // terrain id -> Path2D of edge hatch ticks
   const hw = 0.18 * s;        // band half-width
   const tick = 0.045 * s;     // hatch half-length, centered on the band edge
 
-  for (const path of map.roads) {
+  for (const path of paths) {
     if (path.length < 2) continue;
     const pts = path.map(cell => {
       const w = worldOf(cell[0], cell[1]);
@@ -708,6 +813,50 @@ function drawRoads() {
     ctx.stroke(p);
   }
   ctx.globalAlpha = 1;
+}
+
+// Optional road names, lettered along the middle of the road and kept
+// upright; skipped when zoomed too far out for text to fit.
+function drawRoadLabels() {
+  if (!map || view.scale < 2.5) return;
+  const s = view.scale;
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  const px = Math.round(Math.min(14, Math.max(10, s * 0.75)));
+  ctx.font = `italic ${px}px Georgia, "Times New Roman", serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const road of map.roads) {
+    const p = road.path, n = p.length;
+    if (!road.name || n < 2) continue;
+    // Letter along the straightest stretch of a few cells, preferring the
+    // middle of the road; hex steps zigzag, so use that stretch's chord.
+    const span = Math.min(n - 1, 6);
+    let bestI = 0, bestScore = -Infinity;
+    for (let i = 0; i + span < n; i++) {
+      const a = worldOf(p[i][0], p[i][1]), b = worldOf(p[i + span][0], p[i + span][1]);
+      const off = Math.abs(i + span / 2 - (n - 1) / 2) / n;
+      const score = Math.hypot(b.x - a.x, b.y - a.y) / (span * SQ3) - off * 0.6;
+      if (score > bestScore) { bestScore = score; bestI = i; }
+    }
+    const wa = worldOf(p[bestI][0], p[bestI][1]);
+    const wb = worldOf(p[bestI + span][0], p[bestI + span][1]);
+    const x = (wa.x + wb.x) / 2 * s + view.offX;
+    const y = (wa.y + wb.y) / 2 * s + view.offY;
+    if (x < -200 || y < -40 || x > W + 200 || y > H + 40) continue;
+    let ang = Math.atan2(wb.y - wa.y, wb.x - wa.x);
+    if (ang > Math.PI / 2) ang -= Math.PI;
+    else if (ang < -Math.PI / 2) ang += Math.PI;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(ang);
+    const dy = -(0.18 * s + px * 0.7);  // sit just above the band
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(244, 238, 222, 0.8)";
+    ctx.strokeText(road.name, 0, dy);
+    ctx.fillStyle = "#4a3620";
+    ctx.fillText(road.name, 0, dy);
+    ctx.restore();
+  }
 }
 
 function bandQuad(ax, ay, bx, by, nx, ny, hw, fill) {
@@ -885,6 +1034,8 @@ function applyTokens(list) {
 
 function selectToken(id, { focusName = false } = {}) {
   selectedTokenId = id && tokenById(id) ? id : null;
+  // One selection at a time, so Del and Esc are never ambiguous.
+  if (selectedTokenId) editorClearSelection();
   showTokenError("");
   renderTokenPanel({ syncName: true });
   scheduleDraw();
@@ -1072,6 +1223,14 @@ function updateHexInfo() {
   }
   const id = map.terrain[hover.row * map.meta.cols + hover.col];
   let text = `(${hover.col}, ${hover.row}) · ${nameOf[id] || id}`;
+  const city = map.cities.find(c => c.col === hover.col && c.row === hover.row);
+  if (city) text += ` · ${city.name}`;
+  const roads = map.roads.filter(r =>
+    r.path.some(cell => cell[0] === hover.col && cell[1] === hover.row));
+  if (roads.length) {
+    const named = roads.filter(r => r.name).map(r => r.name);
+    text += named.length ? ` · ${named.join(", ")}` : " · road";
+  }
   if (pins.length) {
     const last = pins[pins.length - 1];
     const d = hexDistance(last.col, last.row, hover.col, hover.row);
@@ -1122,6 +1281,7 @@ function buildLegend() {
     ct.className = "count";
     ct.textContent = count.toLocaleString();
     li.append(sw, nm, ct);
+    li.title = "Click to isolate this terrain";
     li.addEventListener("click", () => {
       focusTerrain = focusTerrain === t.id ? null : t.id;
       for (const el of legendEl.children) {
@@ -1130,6 +1290,14 @@ function buildLegend() {
       scheduleDraw();
     });
     legendEl.appendChild(li);
+  }
+}
+
+function updateLegendCounts() {
+  countsDirty = false;
+  for (const li of legendEl.children) {
+    const ct = li.querySelector(".count");
+    if (ct) ct.textContent = (map.counts[li.dataset.id] || 0).toLocaleString();
   }
 }
 
@@ -1146,6 +1314,38 @@ function rebuildSelector() {
 }
 
 // ---------------------------------------------------------------- map loading
+
+// A live update usually changes a handful of cells (an edit here or in
+// another window): repaint just those into the cached raster instead of
+// rebuilding it, unless the grid or the terrain palette changed.
+function syncTerrainCache(prev, next) {
+  const same = prev && next && terrainCache && terrainCache.map === prev &&
+    prev.meta.cols === next.meta.cols && prev.meta.rows === next.meta.rows &&
+    prev.terrains.length === next.terrains.length &&
+    prev.terrains.every((t, i) => t.id === next.terrains[i].id &&
+      t.color === next.terrains[i].color && t.texture === next.terrains[i].texture);
+  if (!same) {
+    terrainCache = null;
+    terrainDirty.clear();
+    return;
+  }
+  const a = prev.terrain, b = next.terrain;
+  for (let i = 0; i < b.length; i++) if (a[i] !== b[i]) terrainDirty.add(i);
+  terrainCache.map = next;
+}
+
+// Plain map JSON (the generate.py / maps:put format) without render caches.
+function serializeMap(m) {
+  return {
+    meta: { ...m.meta },
+    terrains: m.terrains.map(t => Object.fromEntries(
+      Object.entries(t).filter(([k]) => !k.startsWith("_")))),
+    counts: { ...m.counts },
+    terrain: m.terrain.slice(),
+    cities: m.cities.map(c => ({ ...c })),
+    roads: m.roads.map(r => ({ ...r, path: r.path.map(c => c.slice()) })),
+  };
+}
 
 function loadMap(slug) {
   if (!client) return;
@@ -1170,12 +1370,17 @@ function loadMap(slug) {
 }
 
 function applyMap(data) {
+  const prev = map;
   const fit = !map || !data || map.meta.cols !== data.meta.cols || map.meta.rows !== data.meta.rows;
   // Renderer adds derived colors to terrain definitions; don't mutate the
   // subscription's cached query result.
   map = data ? structuredClone(data) : null;
-  if (map) map.terrain = JSON.parse(map.terrain);
-  terrainCache = null;
+  if (map) {
+    map.terrain = JSON.parse(map.terrain);
+    // Older maps store each road as a bare cell list.
+    map.roads = map.roads.map(r => Array.isArray(r) ? { path: r } : r);
+  }
+  syncTerrainCache(prev, map);
   if (!map) {
     pins = [];
     hover = null;
@@ -1208,6 +1413,7 @@ function applyMap(data) {
   }
   if (fit) fitView();
   else scheduleDraw();
+  editorMapApplied();
 }
 
 function fitView() {
@@ -1260,8 +1466,14 @@ canvas.addEventListener("pointerdown", (e) => {
   try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* synthetic pointer */ }
   const rect = canvas.getBoundingClientRect();
   const px = e.clientX - rect.left, py = e.clientY - rect.top;
-  // Grabbing a token drags the token; anywhere else pans the map.
-  const token = e.button === 0 ? tokenAt(px, py) : null;
+  // Grabbing a token drags the token (except mid-paint, where a stroke must
+  // start anywhere); edit tools may claim the press (painting, moving a
+  // city); anywhere else pans the map.
+  const token = e.button === 0 && !editorPainting() ? tokenAt(px, py) : null;
+  if (!token && map && editorPointerDown(e, screenToHex(px, py), px, py)) {
+    dragState = { edit: true };
+    return;
+  }
   dragState = { x: e.clientX, y: e.clientY, offX: view.offX, offY: view.offY, moved: false,
                 tokenId: token ? token._id : null, px, py };
   canvas.classList.add(token ? "dragging-token" : "dragging");
@@ -1270,7 +1482,7 @@ canvas.addEventListener("pointerdown", (e) => {
 canvas.addEventListener("pointermove", (e) => {
   const rect = canvas.getBoundingClientRect();
   const px = e.clientX - rect.left, py = e.clientY - rect.top;
-  if (dragState) {
+  if (dragState && !dragState.edit) {
     const dx = e.clientX - dragState.x;
     const dy = e.clientY - dragState.y;
     if (Math.abs(dx) + Math.abs(dy) > 3) dragState.moved = true;
@@ -1289,6 +1501,7 @@ canvas.addEventListener("pointermove", (e) => {
   const h = screenToHex(px, py);
   if (!hover || hover.col !== h.col || hover.row !== h.row) {
     hover = h;
+    if (dragState && dragState.edit) editorPointerMove(h);
     updateHexInfo();
     scheduleDraw();
   }
@@ -1299,8 +1512,13 @@ canvas.addEventListener("pointerup", (e) => {
   const drag = dragState;
   dragState = null;
   if (!drag) return;
+  if (drag.edit) {
+    editorPointerUp();
+    return;
+  }
   const rect = canvas.getBoundingClientRect();
-  const h = screenToHex(e.clientX - rect.left, e.clientY - rect.top);
+  const px = e.clientX - rect.left, py = e.clientY - rect.top;
+  const h = screenToHex(px, py);
   if (drag.tokenId) {
     const token = tokenById(drag.tokenId);
     if (drag.moved) {
@@ -1314,13 +1532,15 @@ canvas.addEventListener("pointerup", (e) => {
     if (token && measureToggle.checked) addPin({ col: token.col, row: token.row });
     return;
   }
-  if (drag.moved) return;
+  if (drag.moved || !map) return;
   if (selectedTokenId) selectToken(null);
+  if (e.button === 0 && editorClick(h, px, py)) return;
   if (measureToggle.checked && inMap(h.col, h.row)) addPin(h);
 });
 
 canvas.addEventListener("pointercancel", () => {
   canvas.classList.remove("dragging", "dragging-token");
+  if (dragState && dragState.edit) editorPointerUp();
   dragState = null;
   scheduleDraw();
 });
@@ -1332,6 +1552,13 @@ function addPin(h) {
   scheduleDraw();
 }
 
+canvas.addEventListener("dblclick", (e) => {
+  if (map) editorDoubleClick(e.offsetX, e.offsetY);
+});
+
+// Right-drag pans in edit mode; the browser menu would only get in the way.
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
 canvas.addEventListener("pointerleave", () => {
   canvas.classList.remove("over-token");
   hover = null;
@@ -1340,6 +1567,7 @@ canvas.addEventListener("pointerleave", () => {
 });
 
 measureToggle.addEventListener("change", () => {
+  if (measureToggle.checked) setEditActive(false);  // modes are exclusive
   canvas.classList.toggle("measuring", measureToggle.checked);
   updateMeasureInfo();
 });
@@ -1393,9 +1621,17 @@ fileInput.addEventListener("change", () => {
   reader.readAsText(file);
 });
 
+// True while focus is in a field that wants the keystrokes itself.
+function isTyping(el) {
+  const tag = el.tagName;
+  if (tag === "SELECT" || tag === "TEXTAREA" || el.isContentEditable) return true;
+  return tag === "INPUT" &&
+    !["checkbox", "radio", "range", "button", "file"].includes(el.type);
+}
+
 window.addEventListener("keydown", (e) => {
-  const tag = e.target.tagName;
-  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  if (isTyping(e.target)) return;
+  if (editorKeyDown(e)) return;
   const W = canvas.clientWidth, H = canvas.clientHeight;
   if (e.key === "+" || e.key === "=") {
     zoomAt(W / 2, H / 2, 1.3);
@@ -1418,6 +1654,17 @@ window.addEventListener("keydown", (e) => {
 window.addEventListener("resize", scheduleDraw);
 
 // ---------------------------------------------------------------- init
+initEditor({
+  get map() { return map; },
+  get view() { return view; },
+  get hover() { return hover; },
+  get nameOf() { return nameOf; },
+  get selectedSlug() { return selectedSlug; },
+  client, api, canvas, ctx, measureToggle, scheduleDraw, worldOf, hexLine,
+  hexesWithin, inMap, fmt, addHexPath, setTerrainAt, updateHexInfo,
+  drawRoadPaths, serializeMap,
+  clearTokenSelection: () => { if (selectedTokenId) selectToken(null); },
+});
 mapSelect.disabled = true;
 fileInput.disabled = !client;
 addTokenBtn.disabled = true;
@@ -1442,3 +1689,10 @@ if (!client) {
     }
   }, err => { mapInfo.textContent = `Convex connection failed: ${err.message}`; });
 }
+
+// Read-only handles for debugging and browser tests (window.atlas.map ...).
+window.atlas = {
+  get map() { return map; },
+  get view() { return view; },
+  canvas, worldOf, scheduleDraw,
+};

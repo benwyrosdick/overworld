@@ -1,6 +1,12 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
+export const city = v.object({
+  id: v.string(), name: v.string(), col: v.number(), row: v.number(), kind: v.string(),
+});
+const roadPath = v.array(v.array(v.number()));
+export const road = v.object({ id: v.string(), name: v.optional(v.string()), path: roadPath });
+
 export const mapData = v.object({
   meta: v.object({
     name: v.string(), slug: v.union(v.string(), v.null()),
@@ -14,10 +20,16 @@ export const mapData = v.object({
   counts: v.record(v.string(), v.number()),
   // Packed JSON avoids Convex's 8192-element array limit for large grids.
   terrain: v.string(),
+  // Ids are optional for maps stored before editing existed; normalizeFeatures
+  // derives them and the first edit persists them.
   cities: v.array(v.object({
+    id: v.optional(v.string()),
     name: v.string(), col: v.number(), row: v.number(), kind: v.string(),
   })),
-  roads: v.array(v.array(v.array(v.number()))),
+  // Older maps store a road as its bare cell list; edits write objects.
+  roads: v.array(v.union(roadPath, v.object({
+    id: v.optional(v.string()), name: v.optional(v.string()), path: roadPath,
+  }))),
 });
 
 export default defineSchema({

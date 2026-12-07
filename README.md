@@ -29,10 +29,13 @@ Production builds need that deployment's `VITE_CONVEX_URL`.
 ## Maps and live updates
 
 - `maps:list` subscribes to the map catalog.
-- `maps:get` subscribes to the selected map.
+- `maps:get` subscribes to the selected map. Cities and roads always come
+  back with an `id`, and roads as `{ id, name?, path }`.
 - `maps:put` imports or replaces a map by slug.
 - `maps:setTerrain` atomically applies `{ col, row, terrain }` cell edits
-  and updates counts, ready for an editor.
+  and updates counts.
+- `maps:editFeatures` applies city/road ops (`upsertCity`, `deleteCity`,
+  `upsertRoad`, `deleteRoad`) by id against current server state.
 - Remote updates preserve the camera, measurement pins, and terrain focus.
   Dimension changes refit the map; switching maps resets local selection.
 - **Open…** imports a JSON file into Convex, making it visible to all clients.
@@ -46,7 +49,34 @@ Convex's 8192-element array limit. The viewer decodes it for rendering.
 The legacy `maps/bundle.js` is no longer loaded by the viewer.
 
 This is a shared-map backend; its mutations currently have no user ownership
-model. Authentication and per-map permissions can be added with edit mode.
+model, so anyone who can open the viewer can edit. Authentication and
+per-map permissions are still to come.
+
+## Edit mode
+
+Press **E** (or tick **Edit**) to edit the selected map. Tools:
+
+- **Paint** <kbd>B</kbd>: pick a terrain from the palette and drag; brush
+  size 1–7 hexes (<kbd>[</kbd> <kbd>]</kbd>), <kbd>Alt</kbd>-click picks up
+  a terrain. Right-drag or <kbd>Space</kbd>-drag pans.
+- **City** <kbd>C</kbd>: click a hex to found a city, then type its name.
+- **Road** <kbd>R</kbd>: click waypoints (joined by straight hex lines);
+  double-click or <kbd>Enter</kbd> finishes, <kbd>Backspace</kbd> drops the
+  last waypoint, <kbd>Esc</kbd> cancels.
+- **Select** <kbd>V</kbd>: click a city or road to rename it (road names are
+  optional), change a city's size, or delete it (<kbd>Del</kbd>); drag a
+  city to move it.
+
+Every change saves as soon as it's made (a paint stroke on release, a
+rename on Enter or blur), shows instantly through a Convex optimistic
+update, and appears live in every open window. <kbd>Ctrl</kbd>+<kbd>Z</kbd>
+/ <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> undo and redo your own edits
+by sending the inverse edit. **Export JSON** downloads the current map in the
+`generate.py` format.
+
+Maps stored before edit mode keep working: bare road lists and missing ids
+are normalized on read (ids derive from position), and the first city/road
+edit persists them.
 
 ## Tokens
 
