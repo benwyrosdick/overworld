@@ -1,6 +1,8 @@
 "use strict";
 import { drawRegionLabels, roadTextZoomFactor, textZoomFactor } from "./region-labels.js";
-import { buildRoadLayout, ROAD_TICK, roadHalfWidth, segDist } from "./roads.js";
+import {
+  arcDist, buildRoadLayout, edgeKey, ROAD_TICK, roadHalfWidth, segDist,
+} from "./roads.js";
 import { DEFAULT_ROAD_SIZE } from "../convex/features.ts";
 import { ConvexClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
@@ -783,16 +785,39 @@ function drawRoadPaths(roads) {
     return p;
   };
 
-  const addStraightHatches = (p, ax, ay, bx, by, nx, ny, len, hw) => {
+  const addStraightHatches = (p, ax, ay, bx, by, nx, ny, len, hw, skip) => {
     const count = Math.round(len / step);
     for (let k = 0; k < count; k++) {
       const f = (k + 0.5) / count;
       const px = ax + (bx - ax) * f, py = ay + (by - ay) * f;
-      p.moveTo(px + nx * (hw - tick), py + ny * (hw - tick));
-      p.lineTo(px + nx * (hw + tick), py + ny * (hw + tick));
-      p.moveTo(px - nx * (hw - tick), py - ny * (hw - tick));
-      p.lineTo(px - nx * (hw + tick), py - ny * (hw + tick));
+      for (const side of [1, -1]) {
+        if (skip && skip(px + side * nx * hw, py + side * ny * hw)) continue;
+        p.moveTo(px + side * nx * (hw - tick), py + side * ny * (hw - tick));
+        p.lineTo(px + side * nx * (hw + tick), py + side * ny * (hw + tick));
+      }
     }
+  };
+
+  // True if (ex, ey) falls inside any narrower branch joining `th` (excluding `skipNIdx`).
+  const inBranchOf = (th, ex, ey, skipNIdx = -1) => {
+    for (const br of th.branches) {
+      if (br.nIdx === skipNIdx) continue;
+      if (br.len > 1e-3 && segDist(ex, ey, br.kx, br.ky, br.ex, br.ey) < br.hw) return true;
+      if (br.fillet && arcDist(ex, ey, br.fillet) < br.hw) return true;
+    }
+    return false;
+  };
+
+  // True if (ex, ey) falls inside the dominant through-road band of hex `idx`.
+  const inDominantOf = (th, idx, ex, ey) => {
+    if (th.straight && segDist(ex, ey, th.straight.ax, th.straight.ay, th.straight.bx, th.straight.by) < th.hw) {
+      return true;
+    }
+    const f0 = layout.edgeFillets.get(edgeKey(idx, th.n0));
+    if (f0 && arcDist(ex, ey, f0) < th.hw) return true;
+    const f1 = layout.edgeFillets.get(edgeKey(idx, th.n1));
+    if (f1 && arcDist(ex, ey, f1) < th.hw) return true;
+    return false;
   };
 
   const fillArcBand = (ox, oy, r, aStart, aEnd, ccw, hw, fill) => {
@@ -804,11 +829,23 @@ function drawRoadPaths(roads) {
     ctx.fill();
   };
 
-  // Straight chords inside pass-through hexes
+  // Straight chords inside pass-through and dominant-junction hexes
   for (const st of layout.straights) {
     const fill = cellFill(st.idx, st.col, st.row);
     bandQuad(st.ax, st.ay, st.bx, st.by, st.nx, st.ny, st.hw, fill);
-    addStraightHatches(hatchPath(terrain[st.idx]), st.ax, st.ay, st.bx, st.by, st.nx, st.ny, st.len, st.hw);
+    const th = layout.through.get(st.idx);
+    const skip = th && th.branches.length ? (ex, ey) => inBranchOf(th, ex, ey) : null;
+    addStraightHatches(hatchPath(terrain[st.idx]), st.ax, st.ay, st.bx, st.by, st.nx, st.ny, st.len, st.hw, skip);
+  }
+
+  // Narrower branches joining dominant-junction chords at their midpoint K
+  for (const br of layout.branches) {
+    if (br.len <= 1e-3) continue;
+    const fill = cellFill(br.idx, br.col, br.row);
+    bandQuad(br.kx, br.ky, br.ex, br.ey, br.nx, br.ny, br.hw, fill);
+    const th = layout.through.get(br.idx);
+    const skip = (ex, ey) => inDominantOf(th, br.idx, ex, ey) || inBranchOf(th, ex, ey, br.nIdx);
+    addStraightHatches(hatchPath(terrain[br.idx]), br.kx, br.ky, br.ex, br.ey, br.nx, br.ny, br.len, br.hw, skip);
   }
 
   // Circular fillets bridging bent hex borders, split at aMid so tint changes at the border
@@ -823,16 +860,31 @@ function drawRoadPaths(roads) {
     }
     const uP = hatchPath(terrain[f.uIdx]);
     const vP = hatchPath(terrain[f.vIdx]);
+    const uTh = layout.through.get(f.uIdx);
+    const vTh = layout.through.get(f.vIdx);
     const count = Math.round((f.radius * f.theta) / step);
     for (let k = 0; k < count; k++) {
       const frac = (k + 0.5) / count;
       const ang = f.a1 + f.sweep * frac;
       const ca = Math.cos(ang), sa = Math.sin(ang);
-      const p = frac < 0.5 ? uP : vP;
-      p.moveTo(f.ox + ca * (f.radius + f.hw - tick), f.oy + sa * (f.radius + f.hw - tick));
-      p.lineTo(f.ox + ca * (f.radius + f.hw + tick), f.oy + sa * (f.radius + f.hw + tick));
-      p.moveTo(f.ox + ca * (f.radius - f.hw - tick), f.oy + sa * (f.radius - f.hw - tick));
-      p.lineTo(f.ox + ca * (f.radius - f.hw + tick), f.oy + sa * (f.radius - f.hw + tick));
+      const onU = frac < 0.5;
+      const p = onU ? uP : vP;
+      const th = onU ? uTh : vTh;
+      const cellIdx = onU ? f.uIdx : f.vIdx;
+      const otherIdx = onU ? f.vIdx : f.uIdx;
+      const isBranch = onU ? f.uIsBranch : f.vIsBranch;
+      const checkJoin = th && th.branches.length > 0;
+      for (const side of [1, -1]) {
+        const edgeR = f.radius + side * f.hw;
+        if (checkJoin) {
+          const ex = f.ox + ca * edgeR, ey = f.oy + sa * edgeR;
+          if (isBranch
+              ? (inDominantOf(th, cellIdx, ex, ey) || inBranchOf(th, ex, ey, otherIdx))
+              : inBranchOf(th, ex, ey)) continue;
+        }
+        p.moveTo(f.ox + ca * (edgeR - tick), f.oy + sa * (edgeR - tick));
+        p.lineTo(f.ox + ca * (edgeR + tick), f.oy + sa * (edgeR + tick));
+      }
     }
   }
 

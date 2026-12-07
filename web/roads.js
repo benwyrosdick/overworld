@@ -1,8 +1,10 @@
 // Hex road geometry: midpoint-to-midpoint routing with smooth circular fillets
 // at shared hex borders. Straight hex axes AND alternating zigzags (such as
 // north-south roads on pointy-top hexes) align collinearly across edge
-// midpoints with zero wiggle, while endpoints, cities, and junctions with 3+
-// road edges meet at the hex centre.
+// midpoints with zero wiggle. When a non-city junction has 3+ road edges and
+// exactly two share the widest road size, the curve follows that widest pair
+// while narrower branches join its midpoint; other junctions, endpoints,
+// cities, and size transitions meet at the hex centre.
 
 // Band half-widths as a multiple of `view.scale`, narrowest to widest.
 // `main` matches the original single-width road band.
@@ -110,10 +112,12 @@ export function cornerFillet(ax, ay, mx, my, bx, by, minRadius = 0) {
 }
 
 // Compute the complete screen-space road layout for a set of roads/paths:
-//   - hubs: endpoints (1 edge), cities, size transitions, and junctions (3+ edges) with trimmed spokes
-//   - straights: trimmed straight chords through pass-through hexes
+//   - hubs: endpoints (1 edge), cities, size transitions, and equal-top-width junctions
+//   - straights: trimmed straight chords through pass-through / dominant-junction hexes
+//   - branches: narrower road spokes joining a dominant-junction chord at its midpoint K
 //   - fillets: circular arcs bridging bent shared hex borders (split at aMid)
 //   - edgeFillets: Map<edgeKey, filletRecord> for tracing and hit-testing
+//   - through: Map<cellIdx, { n0, n1, hw, kx, ky, straight, branches }>
 // `minRadius` may be a number or a function `(edgeHwPx) => number`.
 export function buildRoadLayout(roads, cities, cols, worldOf, view, minRadius = 0) {
   const s = view.scale;
@@ -122,16 +126,11 @@ export function buildRoadLayout(roads, cities, cols, worldOf, view, minRadius = 
 
   const pos = new Map();
   const isHub = new Map();
+  const through = new Map(); // cellIdx -> { n0, n1, hw, kx, ky, straight, branches }
+
   for (const [idx, node] of graph) {
     const w = worldOf(node.col, node.row);
     pos.set(idx, [w.x * s + view.offX, w.y * s + view.offY]);
-    let hub = cityCells.has(idx) || node.neighbors.length !== 2;
-    if (!hub) {
-      const n0 = node.neighbors[0][1] * cols + node.neighbors[0][0];
-      const n1 = node.neighbors[1][1] * cols + node.neighbors[1][0];
-      if (node.edgeHw.get(n0) !== node.edgeHw.get(n1)) hub = true;
-    }
-    isHub.set(idx, hub);
   }
 
   const midpoint = (idxA, idxB) => {
@@ -139,15 +138,54 @@ export function buildRoadLayout(roads, cities, cols, worldOf, view, minRadius = 
     return [(ax + bx) / 2, (ay + by) / 2];
   };
 
+  for (const [idx, node] of graph) {
+    if (cityCells.has(idx) || node.neighbors.length < 2) {
+      isHub.set(idx, true);
+      continue;
+    }
+    let maxHw = 0;
+    for (const [nc, nr] of node.neighbors) {
+      const hw = node.edgeHw.get(nr * cols + nc);
+      if (hw > maxHw) maxHw = hw;
+    }
+    const widest = [];
+    for (const [nc, nr] of node.neighbors) {
+      const nIdx = nr * cols + nc;
+      if (node.edgeHw.get(nIdx) === maxHw) widest.push(nIdx);
+    }
+    // Follow the widest pair whenever exactly two exits share the maximum width
+    // (covers both normal 2-edge pass-through hexes and mixed-size junctions).
+    if (widest.length === 2) {
+      const [n0, n1] = widest;
+      const [m0x, m0y] = midpoint(idx, n0);
+      const [m1x, m1y] = midpoint(idx, n1);
+      isHub.set(idx, false);
+      through.set(idx, {
+        n0, n1,
+        hw: maxHw * s,
+        kx: (m0x + m1x) / 2,
+        ky: (m0y + m1y) / 2,
+        straight: null,
+        branches: [],
+      });
+    } else {
+      isHub.set(idx, true);
+    }
+  }
+
   // For a shared edge (uIdx, vIdx), return the far endpoint of uIdx's base
   // segment that enters edge midpoint M.
   const farEnd = (uIdx, vIdx) => {
     if (isHub.get(uIdx)) return pos.get(uIdx);
-    const node = graph.get(uIdx);
-    const [c0, r0] = node.neighbors[0], [c1, r1] = node.neighbors[1];
-    const n0 = r0 * cols + c0, n1 = r1 * cols + c1;
-    const other = n0 === vIdx ? n1 : n0;
-    return midpoint(uIdx, other);
+    const th = through.get(uIdx);
+    if (vIdx === th.n0) return midpoint(uIdx, th.n1);
+    if (vIdx === th.n1) return midpoint(uIdx, th.n0);
+    return [th.kx, th.ky];
+  };
+
+  const isBranchEdge = (uIdx, vIdx) => {
+    const th = through.get(uIdx);
+    return Boolean(th && vIdx !== th.n0 && vIdx !== th.n1);
   };
 
   const fillets = [];
@@ -167,8 +205,8 @@ export function buildRoadLayout(roads, cities, cols, worldOf, view, minRadius = 
         const rec = {
           ...f,
           hw,
-          uIdx, uCol: node.col, uRow: node.row,
-          vIdx, vCol: vNode.col, vRow: vNode.row,
+          uIdx, uCol: node.col, uRow: node.row, uIsBranch: isBranchEdge(uIdx, vIdx),
+          vIdx, vCol: vNode.col, vRow: vNode.row, vIsBranch: isBranchEdge(vIdx, uIdx),
         };
         fillets.push(rec);
         edgeFillets.set(edgeKey(uIdx, vIdx), rec);
@@ -183,29 +221,57 @@ export function buildRoadLayout(roads, cities, cols, worldOf, view, minRadius = 
 
   const hubs = [];
   const straights = [];
+  const branches = [];
 
   for (const [idx, node] of graph) {
     const [cx, cy] = pos.get(idx);
     if (!isHub.get(idx)) {
-      const n0 = node.neighbors[0][1] * cols + node.neighbors[0][0];
-      const n1 = node.neighbors[1][1] * cols + node.neighbors[1][0];
-      const [m0x, m0y] = midpoint(idx, n0);
-      const [m1x, m1y] = midpoint(idx, n1);
+      const th = through.get(idx);
+      const [m0x, m0y] = midpoint(idx, th.n0);
+      const [m1x, m1y] = midpoint(idx, th.n1);
       const dx = m1x - m0x, dy = m1y - m0y;
       const fullLen = Math.hypot(dx, dy);
-      if (fullLen < 1e-6) continue;
-      const ux = dx / fullLen, uy = dy / fullLen;
-      const t0 = trimAt(idx, n0);
-      const t1 = trimAt(idx, n1);
-      const len = fullLen - t0 - t1;
-      if (len > 1e-3) {
-        straights.push({
-          idx, col: node.col, row: node.row,
-          hw: node.edgeHw.get(n0) * s,
-          ax: m0x + ux * t0, ay: m0y + uy * t0,
-          bx: m1x - ux * t1, by: m1y - uy * t1,
-          nx: -uy, ny: ux, len,
-        });
+      if (fullLen >= 1e-6) {
+        const ux = dx / fullLen, uy = dy / fullLen;
+        const t0 = trimAt(idx, th.n0);
+        const t1 = trimAt(idx, th.n1);
+        const len = fullLen - t0 - t1;
+        if (len > 1e-3) {
+          const st = {
+            idx, col: node.col, row: node.row,
+            hw: th.hw,
+            ax: m0x + ux * t0, ay: m0y + uy * t0,
+            bx: m1x - ux * t1, by: m1y - uy * t1,
+            nx: -uy, ny: ux, len,
+          };
+          th.straight = st;
+          straights.push(st);
+        }
+      }
+
+      // Narrower branches entering this hex join the dominant chord at K.
+      for (const [nc, nr] of node.neighbors) {
+        const nIdx = nr * cols + nc;
+        if (nIdx === th.n0 || nIdx === th.n1) continue;
+        const [mx, my] = midpoint(idx, nIdx);
+        const bdx = mx - th.kx, bdy = my - th.ky;
+        const bFullLen = Math.hypot(bdx, bdy);
+        if (bFullLen < 1e-6) continue;
+        const bux = bdx / bFullLen, buy = bdy / bFullLen;
+        const fillet = edgeFillets.get(edgeKey(idx, nIdx)) || null;
+        const trim = fillet ? fillet.trim : 0;
+        const len = Math.max(0, bFullLen - trim);
+        const br = {
+          idx, col: node.col, row: node.row, nIdx,
+          kx: th.kx, ky: th.ky,
+          mx, my,
+          ex: th.kx + bux * len, ey: th.ky + buy * len,
+          nx: -buy, ny: bux,
+          hw: node.edgeHw.get(nIdx) * s,
+          len, fullLen: bFullLen, fillet,
+        };
+        th.branches.push(br);
+        branches.push(br);
       }
       continue;
     }
@@ -232,21 +298,29 @@ export function buildRoadLayout(roads, cities, cols, worldOf, view, minRadius = 
     hubs.push({ idx, col: node.col, row: node.row, cx, cy, hw: hubHw, spokes });
   }
 
-  return { graph, isHub, pos, hubs, straights, fillets, edgeFillets };
+  return { graph, isHub, through, pos, hubs, straights, branches, fillets, edgeFillets };
 }
 
 // Endpoint screen anchor for tracing/hit-testing a single road path: hub cells
-// anchor at their hex centre; non-hub cells (overlapping another road) anchor
-// at the midpoint of their pass-through chord.
-function pathEndPoint(idx, layout, cols) {
+// anchor at their hex centre; pass-through and dominant-junction cells anchor
+// at the midpoint K of their dominant chord.
+function pathEndPoint(idx, layout) {
   if (layout.isHub.get(idx)) return layout.pos.get(idx);
-  const node = layout.graph.get(idx);
-  if (!node || node.neighbors.length !== 2) return layout.pos.get(idx);
-  const [cx, cy] = layout.pos.get(idx);
-  const n0 = node.neighbors[0][1] * cols + node.neighbors[0][0];
-  const n1 = node.neighbors[1][1] * cols + node.neighbors[1][0];
-  const [ax, ay] = layout.pos.get(n0), [bx, by] = layout.pos.get(n1);
-  return [(cx * 2 + ax + bx) / 4, (cy * 2 + ay + by) / 4];
+  const th = layout.through.get(idx);
+  return th ? [th.kx, th.ky] : layout.pos.get(idx);
+}
+
+// Mid-cell anchor when a path enters `bIdx` from `aIdx` and continues to `cIdx`:
+// hubs route through their hex centre; dominant-junction hexes route through K
+// whenever either step uses a narrower branch rather than the dominant pair.
+function interiorAnchor(aIdx, bIdx, cIdx, layout) {
+  if (layout.isHub.get(bIdx)) return layout.pos.get(bIdx);
+  const th = layout.through.get(bIdx);
+  if (th && th.branches.length > 0) {
+    const alongDominant = (aIdx === th.n0 && cIdx === th.n1) || (aIdx === th.n1 && cIdx === th.n0);
+    if (!alongDominant) return [th.kx, th.ky];
+  }
+  return null;
 }
 
 // Trace a single road's screen-space centerline onto `ctx`, matching the exact
@@ -254,7 +328,7 @@ function pathEndPoint(idx, layout, cols) {
 export function traceRoadPath(ctx, path, layout, cols) {
   if (!path || !path.length) return;
   const idxOf = cell => cell[1] * cols + cell[0];
-  const p0 = pathEndPoint(idxOf(path[0]), layout, cols);
+  const p0 = pathEndPoint(idxOf(path[0]), layout);
   if (!p0) return;
 
   ctx.beginPath();
@@ -274,16 +348,17 @@ export function traceRoadPath(ctx, path, layout, cols) {
       const pa = layout.pos.get(aIdx), pb = layout.pos.get(bIdx);
       ctx.lineTo((pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2);
     }
-    if (layout.isHub.get(bIdx) || i === path.length - 2) {
-      const end = i === path.length - 2
-        ? pathEndPoint(bIdx, layout, cols)
-        : layout.pos.get(bIdx);
+    if (i === path.length - 2) {
+      const end = pathEndPoint(bIdx, layout);
       ctx.lineTo(end[0], end[1]);
+    } else {
+      const anchor = interiorAnchor(aIdx, bIdx, idxOf(path[i + 2]), layout);
+      if (anchor) ctx.lineTo(anchor[0], anchor[1]);
     }
   }
 }
 
-function arcDist(px, py, f) {
+export function arcDist(px, py, f) {
   const ang = Math.atan2(py - f.oy, px - f.ox);
   let delta = ((ang - f.a1) * f.sign) % (Math.PI * 2);
   if (delta < 0) delta += Math.PI * 2;
@@ -300,7 +375,7 @@ function arcDist(px, py, f) {
 export function distanceToRoadPath(sx, sy, path, layout, cols) {
   if (!path || !path.length) return Infinity;
   const idxOf = cell => cell[1] * cols + cell[0];
-  const p0 = pathEndPoint(idxOf(path[0]), layout, cols);
+  const p0 = pathEndPoint(idxOf(path[0]), layout);
   if (!p0) return Infinity;
   if (path.length === 1) return Math.hypot(sx - p0[0], sy - p0[1]);
 
@@ -322,12 +397,16 @@ export function distanceToRoadPath(sx, sy, path, layout, cols) {
       best = Math.min(best, segDist(sx, sy, curX, curY, mx, my));
       curX = mx; curY = my;
     }
-    if (layout.isHub.get(bIdx) || i === path.length - 2) {
-      const end = i === path.length - 2
-        ? pathEndPoint(bIdx, layout, cols)
-        : layout.pos.get(bIdx);
+    if (i === path.length - 2) {
+      const end = pathEndPoint(bIdx, layout);
       best = Math.min(best, segDist(sx, sy, curX, curY, end[0], end[1]));
       curX = end[0]; curY = end[1];
+    } else {
+      const anchor = interiorAnchor(aIdx, bIdx, idxOf(path[i + 2]), layout);
+      if (anchor) {
+        best = Math.min(best, segDist(sx, sy, curX, curY, anchor[0], anchor[1]));
+        curX = anchor[0]; curY = anchor[1];
+      }
     }
   }
   return best;
