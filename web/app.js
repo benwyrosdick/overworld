@@ -61,6 +61,7 @@ let defOf = {};           // terrain id -> terrain def (color + texture)
 let tokens = [];           // [{_id, name, col, row}] for the selected map
 let selectedTokenId = null;
 let pendingTokenSelect = null;  // id of a token we just added, to select on arrival
+const tokenAnims = new Map();    // token id -> {fromX, fromY, toCol, toRow, start, dur} (world units)
 const terrainDirty = new Set();  // cells repainted since the cache last synced
 let countsDirty = false;   // legend counts need refreshing
 
@@ -259,8 +260,11 @@ function draw() {
   drawEditorOverlay();
   drawHover();
   drawPins();
+  drawTokenDragLine();
   drawTokens();
+  drawTokenGhost();
   if (countsDirty) updateLegendCounts();
+  if (tokenAnims.size) scheduleDraw();  // keep frames coming while tokens slide
 }
 
 function drawTerrain(ctx, view, W, H) {
@@ -921,14 +925,120 @@ function tokenRadius() {
 
 const TOKEN_FONT = "600 12px system-ui, sans-serif";
 
-// Where a token is drawn: under the pointer while it's being dragged,
-// otherwise centred on its hex.
-function tokenScreen(t) {
-  if (dragState && dragState.tokenId === t._id && dragState.moved) {
-    return { x: dragState.px, y: dragState.py };
-  }
-  const w = worldOf(t.col, t.row);
+// Where a token is drawn: centred on its hex, or partway along the line to
+// it while a move animation is running. (A dragged token stays put; the
+// ghost follows the pointer instead.)
+function tokenWorld(t, now = performance.now()) {
+  const to = worldOf(t.col, t.row);
+  const a = tokenAnims.get(t._id);
+  if (!a) return to;
+  const k = Math.min(1, (now - a.start) / a.dur);
+  if (k >= 1) return to;
+  const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;  // ease in-out
+  return { x: a.fromX + (to.x - a.fromX) * e, y: a.fromY + (to.y - a.fromY) * e };
+}
+
+function toScreen(w) {
   return { x: w.x * view.scale + view.offX, y: w.y * view.scale + view.offY };
+}
+
+function tokenScreen(t) {
+  return toScreen(tokenWorld(t));
+}
+
+function hexScreen(col, row) {
+  return toScreen(worldOf(col, row));
+}
+
+function onCanvas(px, py) {
+  return px >= 0 && py >= 0 && px <= canvas.clientWidth && py <= canvas.clientHeight;
+}
+
+// Slide a token from a world point to its (already updated) hex, over a
+// duration that grows a little with distance.
+function animateToken(id, from, toCol, toRow) {
+  const to = worldOf(toCol, toRow);
+  const hexes = Math.hypot(to.x - from.x, to.y - from.y) / SQ3;
+  if (hexes < 0.01) { tokenAnims.delete(id); return; }
+  tokenAnims.set(id, {
+    fromX: from.x, fromY: from.y, toCol, toRow,
+    start: performance.now(), dur: Math.min(800, 150 + 45 * hexes),
+  });
+  scheduleDraw();
+}
+
+function pruneTokenAnims() {
+  const now = performance.now();
+  for (const [id, a] of tokenAnims) {
+    if (now - a.start >= a.dur) tokenAnims.delete(id);
+  }
+}
+
+// Where a token being dragged would land: the hex under the pointer, and
+// whether that's a valid drop (on the canvas and inside the map).
+function tokenDragTarget() {
+  if (!dragState || !dragState.tokenId || !dragState.moved || !map) return null;
+  const t = tokenById(dragState.tokenId);
+  if (!t) return null;
+  const { px, py } = dragState;
+  const h = screenToHex(px, py);
+  return { t, col: h.col, row: h.row, px, py,
+           ok: onCanvas(px, py) && inMap(h.col, h.row),
+           same: h.col === t.col && h.row === t.row };
+}
+
+// Dotted line from a dragged token's hex to the hex under the pointer, or,
+// while a move animates, the stretch of line the token still has to cover.
+function drawTokenDragLine() {
+  const segs = [];
+  const d = tokenDragTarget();
+  if (d && !d.same) {
+    const a = hexScreen(d.t.col, d.t.row);
+    const b = d.ok ? hexScreen(d.col, d.row) : { x: d.px, y: d.py };
+    segs.push({ a, b, ok: d.ok });
+  }
+  for (const id of tokenAnims.keys()) {
+    const t = tokenById(id);
+    if (!t) continue;
+    segs.push({ a: tokenScreen(t), b: hexScreen(t.col, t.row), ok: true });
+  }
+  if (!segs.length) return;
+  ctx.save();
+  for (const s of segs) {
+    ctx.globalAlpha = s.ok ? 1 : 0.4;
+    ctx.beginPath();
+    ctx.moveTo(s.a.x, s.a.y);
+    ctx.lineTo(s.b.x, s.b.y);
+    ctx.strokeStyle = "#ffd75e";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([7, 5]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+}
+
+// Translucent copy of the dragged token on the hex it would drop onto (or
+// under the pointer, dimmed further, when the drop would be off the map),
+// with the move's distance in the measure tool's format.
+function drawTokenGhost() {
+  const d = tokenDragTarget();
+  if (!d || d.same) return;
+  const a = hexScreen(d.t.col, d.t.row);
+  const b = d.ok ? hexScreen(d.col, d.row) : { x: d.px, y: d.py };
+  ctx.save();
+  ctx.globalAlpha = d.ok ? 0.55 : 0.25;
+  drawTokenMarker(d.t, b.x, b.y, tokenRadius(), { label: false });
+  ctx.globalAlpha = 1;
+  if (d.ok) {
+    const n = hexDistance(d.t.col, d.t.row, d.col, d.row);
+    ctx.font = "12px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    strokeLabel(`${fmt(n)} hexes · ${fmt(n * map.meta.hexMiles)} mi`,
+                (a.x + b.x) / 2, (a.y + b.y) / 2 - 8);
+  }
+  ctx.restore();
 }
 
 function visibleTokens() {
@@ -936,59 +1046,61 @@ function visibleTokens() {
 }
 
 function drawTokens() {
+  pruneTokenAnims();
   if (!map || !tokens.length) return;
   const W = canvas.clientWidth, H = canvas.clientHeight;
   const r = tokenRadius();
   // Selected token on top of the rest; a dragged token on top of everything.
   const order = visibleTokens().sort((a, b) =>
     tokenRank(a) - tokenRank(b));
-  ctx.textBaseline = "middle";
   for (const t of order) {
     const { x, y } = tokenScreen(t);
     if (x < -200 || y < -40 || x > W + 40 || y > H + 40) continue;
-    const dragging = dragState && dragState.tokenId === t._id && dragState.moved;
-    const dropOk = !dragging || (hover && inMap(hover.col, hover.row));
-    ctx.globalAlpha = dropOk ? 1 : 0.45;
-    if (t._id === selectedTokenId) {
-      ctx.beginPath();
-      ctx.arc(x, y, r + 4, 0, Math.PI * 2);
-      ctx.strokeStyle = "#57a8ff";
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-    }
-    // drop shadow, dark rim, white ring, colored core
-    ctx.beginPath();
-    ctx.arc(x + 1, y + 2, r + 1, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(x, y, r + 1, 0, Math.PI * 2);
-    ctx.fillStyle = "#0a0f18";
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fillStyle = "#ffffff";
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(x, y, r * 0.72, 0, Math.PI * 2);
-    ctx.fillStyle = tokenColor(t._id);
-    ctx.fill();
-    if (r >= 10) {
-      ctx.font = `700 ${Math.round(r * 0.9)}px system-ui, sans-serif`;
-      ctx.textAlign = "center";
-      ctx.fillStyle = "#ffffff";
-      ctx.fillText(Array.from(t.name)[0].toUpperCase(), x, y + 0.5);
-    }
-    ctx.font = TOKEN_FONT;
-    ctx.textAlign = "left";
-    ctx.lineWidth = 4;
-    ctx.lineJoin = "round";
-    ctx.strokeStyle = "rgba(8, 12, 20, 0.9)";
-    ctx.strokeText(t.name, x + r + 5, y);
-    ctx.fillStyle = "#ffffff";
-    ctx.fillText(t.name, x + r + 5, y);
+    drawTokenMarker(t, x, y, r, { selected: t._id === selectedTokenId });
   }
-  ctx.globalAlpha = 1;
+}
+
+function drawTokenMarker(t, x, y, r, { selected = false, label = true } = {}) {
+  ctx.textBaseline = "middle";
+  if (selected) {
+    ctx.beginPath();
+    ctx.arc(x, y, r + 4, 0, Math.PI * 2);
+    ctx.strokeStyle = "#57a8ff";
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+  }
+  // drop shadow, dark rim, white ring, colored core
+  ctx.beginPath();
+  ctx.arc(x + 1, y + 2, r + 1, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x, y, r + 1, 0, Math.PI * 2);
+  ctx.fillStyle = "#0a0f18";
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = "#ffffff";
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x, y, r * 0.72, 0, Math.PI * 2);
+  ctx.fillStyle = tokenColor(t._id);
+  ctx.fill();
+  if (r >= 10) {
+    ctx.font = `700 ${Math.round(r * 0.9)}px system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(Array.from(t.name)[0].toUpperCase(), x, y + 0.5);
+  }
+  if (!label) return;
+  ctx.font = TOKEN_FONT;
+  ctx.textAlign = "left";
+  ctx.lineWidth = 4;
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "rgba(8, 12, 20, 0.9)";
+  ctx.strokeText(t.name, x + r + 5, y);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(t.name, x + r + 5, y);
 }
 
 function tokenRank(t) {
@@ -1016,7 +1128,17 @@ function tokenById(id) {
 }
 
 function applyTokens(list) {
+  const prev = new Map(tokens.map(t => [t._id, t]));
   tokens = list || [];
+  // Slide any token whose hex changed (a move from another browser, or a
+  // rollback) from wherever it's drawn now, unless it's already heading there.
+  for (const t of tokens) {
+    const p = prev.get(t._id);
+    if (!p || (p.col === t.col && p.row === t.row)) continue;
+    const a = tokenAnims.get(t._id);
+    if (a && a.toCol === t.col && a.toRow === t.row) continue;
+    animateToken(t._id, tokenWorld(p), t.col, t.row);
+  }
   if (pendingTokenSelect && tokenById(pendingTokenSelect)) {
     const id = pendingTokenSelect;
     pendingTokenSelect = null;
@@ -1157,6 +1279,7 @@ function moveToken(id, col, row) {
   const t = tokenById(id);
   if (!t || (t.col === col && t.row === row)) return;
   showTokenError("");
+  animateToken(id, tokenWorld(t), col, row);
   tokenMutation("move", { id, col, row },
     list => list.map(x => x._id === id ? { ...x, col, row } : x));
 }
@@ -1199,6 +1322,7 @@ function clearTokens() {
   stopTokenSubscription?.();
   stopTokenSubscription = null;
   tokens = [];
+  tokenAnims.clear();
   selectedTokenId = null;
   pendingTokenSelect = null;
   renderTokenPanel();
@@ -1542,9 +1666,9 @@ canvas.addEventListener("pointerup", (e) => {
   if (drag.tokenId) {
     const token = tokenById(drag.tokenId);
     if (drag.moved) {
-      // Snap to the hex under the pointer; a drop off the map is discarded
-      // and the token springs back to where it was.
-      if (inMap(h.col, h.row)) moveToken(drag.tokenId, h.col, h.row);
+      // Travel to the hex under the pointer; a drop off the map (or off the
+      // canvas) is discarded and the token stays where it was.
+      if (onCanvas(px, py) && inMap(h.col, h.row)) moveToken(drag.tokenId, h.col, h.row);
       scheduleDraw();
       return;
     }
@@ -1650,6 +1774,14 @@ function isTyping(el) {
 }
 
 window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && dragState && dragState.tokenId) {
+    // Cancel the drag: the token stays put, and the release that follows
+    // finds no drag to finish.
+    dragState = null;
+    canvas.classList.remove("dragging-token");
+    scheduleDraw();
+    return;
+  }
   if (isTyping(e.target)) return;
   if (editorKeyDown(e)) return;
   const W = canvas.clientWidth, H = canvas.clientHeight;
