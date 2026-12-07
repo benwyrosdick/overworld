@@ -6,8 +6,10 @@ import {
   initEditor, setEditActive, editorPointerDown, editorPointerMove,
   editorPointerUp, editorClick, editorDoubleClick, editorKeyDown,
   drawEditorOverlay, editorMapApplied, editorPainting, editorClearSelection,
+  startNewMapEditing,
 } from "./editor.js";
 import { TOKEN_COLORS, effectiveTokenColor } from "../convex/tokenColors.ts";
+import { initNewMap } from "./new-map.js";
 
 // Overworld Atlas — hex map viewer: pan, zoom, hover info, route measurement.
 // Maps are loaded and updated through Convex subscriptions.
@@ -17,11 +19,12 @@ const SQ3 = Math.sqrt(3);
 const MAPS = {};
 const convexUrl = import.meta.env.VITE_CONVEX_URL;
 const client = convexUrl ? new ConvexClient(convexUrl) : null;
-const api = Object.fromEntries(["list", "get", "put", "setTerrain", "editFeatures"].map(
+const api = Object.fromEntries(["list", "get", "put", "create", "setTerrain", "editFeatures"].map(
   name => [name, makeFunctionReference(`maps:${name}`)]));
 const tokenApi = Object.fromEntries(["list", "add", "move", "rename", "setColor", "remove"].map(
   name => [name, makeFunctionReference(`tokens:${name}`)]));
 let selectedSlug = null;
+let newMapToEdit = null;
 let stopMapSubscription = null;
 let stopTokenSubscription = null;
 
@@ -1665,6 +1668,8 @@ function loadMap(slug) {
   stopMapSubscription?.();
   const switched = selectedSlug !== slug;
   selectedSlug = slug;
+  mapSelect.value = slug;
+  if (newMapToEdit !== slug) newMapToEdit = null;
   if (switched) {
     map = null;
     terrainCache = null;
@@ -1728,6 +1733,11 @@ function applyMap(data) {
   if (fit) fitView();
   else scheduleDraw();
   editorMapApplied();
+  if (newMapToEdit === selectedSlug) {
+    newMapToEdit = null;
+    startNewMapEditing();
+    fitView();
+  }
 }
 
 // The view that shows the whole map centred in the canvas with a 16px
@@ -1965,6 +1975,7 @@ function isTyping(el) {
 }
 
 window.addEventListener("keydown", (e) => {
+  if (document.getElementById("newMapDialog").open) return;
   if (e.key === "Escape" && dragState && dragState.tokenId) {
     // Cancel the drag: the token stays put, and the release that follows
     // finds no drag to finish.
@@ -2009,6 +2020,14 @@ initEditor({
   clearTokenSelection: () => { if (selectedTokenId) selectToken(null); },
 });
 mapSelect.disabled = true;
+initNewMap(client ? async args => {
+  const slug = await client.mutation(api.create, args);
+  // The catalog subscription may arrive before or after the mutation result.
+  MAPS[slug] = { meta: { name: args.name } };
+  rebuildSelector();
+  newMapToEdit = slug;
+  loadMap(slug);
+} : null, cleanError);
 fileInput.disabled = !client;
 addTokenBtn.disabled = true;
 if (!client) {
@@ -2028,7 +2047,7 @@ if (!client) {
       clearTokens();
       selectedSlug = null;
       applyMap(null);
-      mapInfo.textContent = "No maps yet — run npm run maps:import or Open a map JSON.";
+      mapInfo.textContent = "No maps yet — create a New map, Open a JSON, or run npm run maps:import.";
     }
   }, err => { mapInfo.textContent = `Convex connection failed: ${err.message}`; });
 }

@@ -1,0 +1,16 @@
+[
+  {"id":"ocean_deep","name":"Deep Ocean","color":"#1a4a68","texture":"waves"},
+  {"id":"ocean","name":"Ocean","color":"#2a6f96","texture":"waves"},
+  {"id":"sea_shallow","name":"Shallow Sea","color":"#549ab8","texture":"waves"},
+  {"id":"coast","name":"Coastal Waters","color":"#84b6cd","texture":"waves"},
+  {"id":"swamp","name":"Swamp","color":"#4e6b4f","texture":"reeds"},
+  {"id":"jungle","name":"Jungle","color":"#2c6b33","texture":"jungle"},
+  {"id":"forest","name":"Forest","color":"#41763f","texture":"trees"},
+  {"id":"plains","name":"Plains","color":"#a6b968","texture":"grass"},
+  {"id":"savanna","name":"Savanna","color":"#c6b763","texture":"tufts"},
+  {"id":"desert","name":"Desert","color":"#e2ca85","texture":"dunes"},
+  {"id":"taiga","name":"Taiga","color":"#47685a","texture":"conifers"},
+  {"id":"tundra","name":"Tundra","color":"#b1ab9b","texture":"frost"},
+  {"id":"hills","name":"Hills","color":"#a68e66","texture":"bumps"},
+  {"id":"mountains","name":"Mountains","color":"#8d867c","texture":"ridges"}
+]
