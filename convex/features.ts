@@ -3,21 +3,24 @@
 // same way. No Convex imports: the web app bundles this file directly.
 
 export type City = { id: string; name: string; col: number; row: number; kind: string };
-export type Road = { id: string; name?: string; path: number[][] };
+export type Road = { id: string; name?: string; size: string; path: number[][] };
 export type RegionLabel = { id: string; name: string; col: number; row: number; size: number };
 export type FeatureOp =
   | { op: "upsertRegionLabel"; label: RegionLabel }
   | { op: "deleteRegionLabel"; id: string }
   | { op: "upsertCity"; city: City }
   | { op: "deleteCity"; id: string }
-  | { op: "upsertRoad"; road: Road }
+  | { op: "upsertRoad"; road: Omit<Road, "size"> & { size?: string } }
   | { op: "deleteRoad"; id: string };
 
 type StoredCity = Omit<City, "id"> & { id?: string };
-// Maps saved before roads had names store each road as a bare cell list.
-type StoredRoad = number[][] | (Omit<Road, "id"> & { id?: string });
+// Maps saved before roads had names or sizes store each road as a bare cell
+// list or an object without `size`.
+type StoredRoad = number[][] | (Omit<Road, "id" | "size"> & { id?: string; size?: string });
 
 export const CITY_KINDS = ["capital", "major", "town"];
+export const ROAD_SIZES = ["trail", "secondary", "main", "trade"];
+export const DEFAULT_ROAD_SIZE = "main";
 export const MAX_NAME_LENGTH = 80;
 // A label's size is its text size in CSS pixels at the reference zoom (the
 // app's default view scale); the drawn size scales with the map's zoom from
@@ -28,7 +31,7 @@ export const MAX_LABEL_SIZE = 72;
 export const DEFAULT_LABEL_SIZE = 24;
 const MAX_ID_LENGTH = 64;
 
-// Give every city and road a unique id, and every road the {id, name?, path}
+// Give every city and road a unique id, and every road the {id, name?, size, path}
 // shape. Items stored without an id get one derived from their position;
 // that is deterministic, so every client sees the same ids for the same
 // stored map until an edit (which normalizes first) persists them.
@@ -44,8 +47,12 @@ export function normalizeFeatures(cities: StoredCity[], roads: StoredRoad[], reg
     regionLabels: regionLabels.map(label => ({ ...label })),
     cities: cities.map((c, i): City => ({ ...c, id: unique(cityIds, c.id, `c${i}`) })),
     roads: roads.map((r, i): Road => Array.isArray(r)
-      ? { id: unique(roadIds, undefined, `r${i}`), path: r }
-      : { ...r, id: unique(roadIds, r.id, `r${i}`) }),
+      ? { id: unique(roadIds, undefined, `r${i}`), size: DEFAULT_ROAD_SIZE, path: r }
+      : {
+          ...r,
+          id: unique(roadIds, r.id, `r${i}`),
+          size: r.size && ROAD_SIZES.includes(r.size) ? r.size : DEFAULT_ROAD_SIZE,
+        }),
   };
 }
 
@@ -103,14 +110,16 @@ export function applyFeatureOps(
       upsert(outCities, { id, name: cleanName(op.city.name, true), col, row, kind });
     } else if (op.op === "upsertRoad") {
       const { id, path } = op.road;
+      const size = op.road.size ?? DEFAULT_ROAD_SIZE;
       checkId(id);
+      if (!ROAD_SIZES.includes(size)) throw new Error(`Unknown road size: ${size}`);
       if (!Array.isArray(path) || path.length < 2) throw new Error("A road needs two cells or more");
       for (const cell of path) {
         if (!Array.isArray(cell) || cell.length !== 2) throw new Error("Invalid road cell");
         checkCell(cell[0], cell[1], cols, rows);
       }
       const name = cleanName(op.road.name, false);
-      const road: Road = { id, path: path.map(c => [c[0], c[1]]) };
+      const road: Road = { id, size, path: path.map(c => [c[0], c[1]]) };
       if (name) road.name = name;
       upsert(outRoads, road);
     } else if (op.op === "deleteCity") {

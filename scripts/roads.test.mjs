@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildRoadGraph, buildRoadLayout, cornerFillet, distanceToRoadPath,
-  traceRoadPath,
+  ROAD_HALF_WIDTHS, ROAD_TICK, roadHalfWidth, traceRoadPath,
 } from "../web/roads.js";
 
 const SQ3 = Math.sqrt(3);
@@ -103,4 +103,72 @@ test("buildRoadGraph deduplicates shared road stretches across multiple roads", 
     [[1, 1], [2, 1], [3, 1]],
   ], cols);
   assert.equal(graph.get(1 * cols + 2).neighbors.length, 2);
+});
+
+test("roadHalfWidth maps each size narrowest to widest and defaults to main", () => {
+  assert.equal(roadHalfWidth("trail"), 0.08);
+  assert.equal(roadHalfWidth("secondary"), 0.13);
+  assert.equal(roadHalfWidth("main"), 0.18);
+  assert.equal(roadHalfWidth("trade"), 0.30);
+  assert.equal(roadHalfWidth(undefined), ROAD_HALF_WIDTHS.main);
+  assert.equal(roadHalfWidth("unknown"), ROAD_HALF_WIDTHS.main);
+  assert.ok(roadHalfWidth("trail") < roadHalfWidth("secondary"));
+  assert.ok(roadHalfWidth("secondary") < roadHalfWidth("main"));
+  assert.ok(roadHalfWidth("main") < roadHalfWidth("trade"));
+});
+
+test("mixed-size junctions size the hub to the widest road while spokes keep their own widths", () => {
+  const cols = 10;
+  const view = { scale: 40, offX: 0, offY: 0 };
+  const s = view.scale;
+  // Trade route runs W -> C -> E; Trail branches north from C; Secondary meets at C -> SE
+  const trade = { size: "trade", path: [[1, 2], [2, 2], [3, 2]] };
+  const trail = { size: "trail", path: [[2, 2], [2, 1], [2, 0]] };
+  const layout = buildRoadLayout([trade, trail], [], cols, worldOf, view, hw => hw + ROAD_TICK * s);
+
+  const junctionIdx = 2 * cols + 2;
+  const hub = layout.hubs.find(h => h.idx === junctionIdx);
+  assert.ok(hub, "junction should be a hub");
+  approx(hub.hw, 0.30 * s);
+
+  const spokeWidths = hub.spokes.map(sp => sp.hw).sort((a, b) => a - b);
+  assert.equal(spokeWidths.length, 3);
+  approx(spokeWidths[0], 0.08 * s);
+  approx(spokeWidths[1], 0.30 * s);
+  approx(spokeWidths[2], 0.30 * s);
+
+  // Trail pass-through hex (2,1) keeps Trail width on its straight chord.
+  const trailStraight = layout.straights.find(st => st.col === 2 && st.row === 1);
+  assert.ok(trailStraight);
+  approx(trailStraight.hw, 0.08 * s);
+});
+
+test("end-to-end size transition becomes a hub sized to the wider road", () => {
+  const cols = 10;
+  const view = { scale: 40, offX: 0, offY: 0 };
+  const s = view.scale;
+  const main = { size: "main", path: [[1, 2], [2, 2]] };
+  const secondary = { size: "secondary", path: [[2, 2], [3, 2]] };
+  const layout = buildRoadLayout([main, secondary], [], cols, worldOf, view, hw => hw + ROAD_TICK * s);
+
+  const meetIdx = 2 * cols + 2;
+  assert.equal(layout.isHub.get(meetIdx), true);
+  const hub = layout.hubs.find(h => h.idx === meetIdx);
+  assert.ok(hub);
+  approx(hub.hw, 0.18 * s);
+  const spokeWidths = hub.spokes.map(sp => sp.hw).sort((a, b) => a - b);
+  approx(spokeWidths[0], 0.13 * s);
+  approx(spokeWidths[1], 0.18 * s);
+});
+
+test("shared edge between two roads uses the wider half-width", () => {
+  const cols = 10;
+  const view = { scale: 30, offX: 0, offY: 0 };
+  const layout = buildRoadLayout([
+    { size: "trail", path: [[1, 1], [2, 1], [3, 1]] },
+    { size: "trade", path: [[1, 1], [2, 1], [3, 1]] },
+  ], [], cols, worldOf, view, hw => hw + ROAD_TICK * view.scale);
+  const st = layout.straights.find(x => x.col === 2 && x.row === 1);
+  assert.ok(st);
+  approx(st.hw, 0.30 * view.scale);
 });

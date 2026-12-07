@@ -4,6 +4,21 @@
 // midpoints with zero wiggle, while endpoints, cities, and junctions with 3+
 // road edges meet at the hex centre.
 
+// Band half-widths as a multiple of `view.scale`, narrowest to widest.
+// `main` matches the original single-width road band.
+export const ROAD_HALF_WIDTHS = {
+  trail: 0.08,
+  secondary: 0.13,
+  main: 0.18,
+  trade: 0.30,
+};
+export const DEFAULT_ROAD_HALF_WIDTH = ROAD_HALF_WIDTHS.main;
+export const ROAD_TICK = 0.045;
+
+export function roadHalfWidth(size) {
+  return ROAD_HALF_WIDTHS[size] ?? DEFAULT_ROAD_HALF_WIDTH;
+}
+
 export function segDist(px, py, ax, ay, bx, by) {
   const dx = bx - ax, dy = by - ay;
   const len2 = dx * dx + dy * dy;
@@ -11,15 +26,17 @@ export function segDist(px, py, ax, ay, bx, by) {
   return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
 }
 
-// Collect unique connected neighbor cells for every hex touched by `paths`.
+// Collect unique connected neighbor cells for every hex touched by `roads`
+// (each entry is either a bare cell list or a `{ path, size }` road object).
 // Keyed by row * cols + col so lookup is allocation-free during rendering.
-export function buildRoadGraph(paths, cols) {
+// Each edge keeps the widest half-width factor of any road traversing it.
+export function buildRoadGraph(roads, cols) {
   const graph = new Map();
-  const link = (c1, r1, c2, r2) => {
+  const link = (c1, r1, c2, r2, hw) => {
     const idx = r1 * cols + c1;
     let node = graph.get(idx);
     if (!node) {
-      node = { col: c1, row: r1, neighborIdx: new Set(), neighbors: [] };
+      node = { col: c1, row: r1, neighborIdx: new Set(), neighbors: [], edgeHw: new Map() };
       graph.set(idx, node);
     }
     const nIdx = r2 * cols + c2;
@@ -27,14 +44,17 @@ export function buildRoadGraph(paths, cols) {
       node.neighborIdx.add(nIdx);
       node.neighbors.push([c2, r2]);
     }
+    if (hw > (node.edgeHw.get(nIdx) || 0)) node.edgeHw.set(nIdx, hw);
   };
-  for (const path of paths) {
+  for (const item of roads) {
+    const path = Array.isArray(item) ? item : item && item.path;
+    const hw = Array.isArray(item) ? DEFAULT_ROAD_HALF_WIDTH : roadHalfWidth(item && item.size);
     if (!path || path.length < 2) continue;
     for (let i = 0; i < path.length - 1; i++) {
       const [c1, r1] = path[i], [c2, r2] = path[i + 1];
       if (c1 === c2 && r1 === r2) continue;
-      link(c1, r1, c2, r2);
-      link(c2, r2, c1, r1);
+      link(c1, r1, c2, r2, hw);
+      link(c2, r2, c1, r1, hw);
     }
   }
   return graph;
@@ -89,14 +109,15 @@ export function cornerFillet(ax, ay, mx, my, bx, by, minRadius = 0) {
   };
 }
 
-// Compute the complete screen-space road layout for a set of paths:
-//   - hubs: endpoints (1 edge), cities, and junctions (3+ edges) with trimmed spokes
+// Compute the complete screen-space road layout for a set of roads/paths:
+//   - hubs: endpoints (1 edge), cities, size transitions, and junctions (3+ edges) with trimmed spokes
 //   - straights: trimmed straight chords through pass-through hexes
 //   - fillets: circular arcs bridging bent shared hex borders (split at aMid)
 //   - edgeFillets: Map<edgeKey, filletRecord> for tracing and hit-testing
-export function buildRoadLayout(paths, cities, cols, worldOf, view, minRadius = 0) {
+// `minRadius` may be a number or a function `(edgeHwPx) => number`.
+export function buildRoadLayout(roads, cities, cols, worldOf, view, minRadius = 0) {
   const s = view.scale;
-  const graph = buildRoadGraph(paths, cols);
+  const graph = buildRoadGraph(roads, cols);
   const cityCells = buildCityCellSet(cities, cols);
 
   const pos = new Map();
@@ -104,7 +125,13 @@ export function buildRoadLayout(paths, cities, cols, worldOf, view, minRadius = 
   for (const [idx, node] of graph) {
     const w = worldOf(node.col, node.row);
     pos.set(idx, [w.x * s + view.offX, w.y * s + view.offY]);
-    isHub.set(idx, cityCells.has(idx) || node.neighbors.length !== 2);
+    let hub = cityCells.has(idx) || node.neighbors.length !== 2;
+    if (!hub) {
+      const n0 = node.neighbors[0][1] * cols + node.neighbors[0][0];
+      const n1 = node.neighbors[1][1] * cols + node.neighbors[1][0];
+      if (node.edgeHw.get(n0) !== node.edgeHw.get(n1)) hub = true;
+    }
+    isHub.set(idx, hub);
   }
 
   const midpoint = (idxA, idxB) => {
@@ -132,11 +159,14 @@ export function buildRoadLayout(paths, cities, cols, worldOf, view, minRadius = 
       const [ax, ay] = farEnd(uIdx, vIdx);
       const [mx, my] = midpoint(uIdx, vIdx);
       const [bx, by] = farEnd(vIdx, uIdx);
-      const f = cornerFillet(ax, ay, mx, my, bx, by, minRadius);
+      const hw = node.edgeHw.get(vIdx) * s;
+      const edgeMinR = typeof minRadius === "function" ? minRadius(hw) : minRadius;
+      const f = cornerFillet(ax, ay, mx, my, bx, by, edgeMinR);
       if (f) {
         const vNode = graph.get(vIdx);
         const rec = {
           ...f,
+          hw,
           uIdx, uCol: node.col, uRow: node.row,
           vIdx, vCol: vNode.col, vRow: vNode.row,
         };
@@ -171,6 +201,7 @@ export function buildRoadLayout(paths, cities, cols, worldOf, view, minRadius = 
       if (len > 1e-3) {
         straights.push({
           idx, col: node.col, row: node.row,
+          hw: node.edgeHw.get(n0) * s,
           ax: m0x + ux * t0, ay: m0y + uy * t0,
           bx: m1x - ux * t1, by: m1y - uy * t1,
           nx: -uy, ny: ux, len,
@@ -180,6 +211,7 @@ export function buildRoadLayout(paths, cities, cols, worldOf, view, minRadius = 
     }
 
     const spokes = [];
+    let hubHw = 0;
     for (const [nc, nr] of node.neighbors) {
       const nIdx = nr * cols + nc;
       const [mx, my] = midpoint(idx, nIdx);
@@ -189,13 +221,15 @@ export function buildRoadLayout(paths, cities, cols, worldOf, view, minRadius = 
       const ux = dx / fullLen, uy = dy / fullLen;
       const trim = trimAt(idx, nIdx);
       const len = Math.max(0, fullLen - trim);
+      const hw = node.edgeHw.get(nIdx) * s;
+      if (hw > hubHw) hubHw = hw;
       spokes.push({
-        mx, my,
+        mx, my, hw,
         ex: cx + ux * len, ey: cy + uy * len,
         nx: -uy, ny: ux, len, fullLen,
       });
     }
-    hubs.push({ idx, col: node.col, row: node.row, cx, cy, spokes });
+    hubs.push({ idx, col: node.col, row: node.row, cx, cy, hw: hubHw, spokes });
   }
 
   return { graph, isHub, pos, hubs, straights, fillets, edgeFillets };

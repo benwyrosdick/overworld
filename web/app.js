@@ -1,6 +1,7 @@
 "use strict";
 import { drawRegionLabels, roadTextZoomFactor, textZoomFactor } from "./region-labels.js";
-import { buildRoadLayout, segDist } from "./roads.js";
+import { buildRoadLayout, ROAD_TICK, roadHalfWidth, segDist } from "./roads.js";
+import { DEFAULT_ROAD_SIZE } from "../convex/features.ts";
 import { ConvexClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import {
@@ -753,23 +754,23 @@ function roadTint(id) {
 
 function drawRoads() {
   if (!map || !map.roads.length) return;
-  drawRoadPaths(map.roads.map(road => road.path));
+  drawRoadPaths(map.roads);
 }
 
-// Render hex paths ([[col, row], ...]) as road bands; also used by the
-// editor to preview a road while it is being laid. Pass-through hexes route
-// edge-midpoint to edge-midpoint with circular fillets at bent hex borders
-// (so straight hex axes and north-south zigzags both run straight); endpoints,
-// cities, and junctions with 3+ road edges meet at the hex centre.
-function drawRoadPaths(paths) {
+// Render roads (`{ path, size }` objects or bare hex paths `[[col, row], ...]`)
+// as road bands; also used by the editor to preview a road while it is being
+// laid. Pass-through hexes route edge-midpoint to edge-midpoint with circular
+// fillets at bent hex borders (so straight hex axes and north-south zigzags
+// both run straight); endpoints, cities, size transitions, and junctions with
+// 3+ road edges meet at the hex centre.
+function drawRoadPaths(roads) {
   const s = view.scale;
   const cols = map.meta.cols, terrain = map.terrain;
   const hatches = new Map();  // terrain id -> Path2D of edge hatch ticks
-  const hw = 0.18 * s;        // band half-width
-  const tick = 0.045 * s;     // hatch half-length, centered on the band edge
+  const tick = ROAD_TICK * s; // hatch half-length, centered on the band edge
   const step = 0.18 * s;      // nominal tick spacing along the centerline
 
-  const layout = buildRoadLayout(paths, map.cities, cols, worldOf, view, hw + tick);
+  const layout = buildRoadLayout(roads, map.cities, cols, worldOf, view, hw => hw + tick);
 
   const cellFill = (idx, col, row) => shade(
     roadTint(terrain[idx]).fill,
@@ -782,7 +783,7 @@ function drawRoadPaths(paths) {
     return p;
   };
 
-  const addStraightHatches = (p, ax, ay, bx, by, nx, ny, len) => {
+  const addStraightHatches = (p, ax, ay, bx, by, nx, ny, len, hw) => {
     const count = Math.round(len / step);
     for (let k = 0; k < count; k++) {
       const f = (k + 0.5) / count;
@@ -794,7 +795,7 @@ function drawRoadPaths(paths) {
     }
   };
 
-  const fillArcBand = (ox, oy, r, aStart, aEnd, ccw, fill) => {
+  const fillArcBand = (ox, oy, r, aStart, aEnd, ccw, hw, fill) => {
     ctx.beginPath();
     ctx.arc(ox, oy, r + hw, aStart, aEnd, ccw);
     ctx.arc(ox, oy, r - hw, aEnd, aStart, !ccw);
@@ -806,8 +807,8 @@ function drawRoadPaths(paths) {
   // Straight chords inside pass-through hexes
   for (const st of layout.straights) {
     const fill = cellFill(st.idx, st.col, st.row);
-    bandQuad(st.ax, st.ay, st.bx, st.by, st.nx, st.ny, hw, fill);
-    addStraightHatches(hatchPath(terrain[st.idx]), st.ax, st.ay, st.bx, st.by, st.nx, st.ny, st.len);
+    bandQuad(st.ax, st.ay, st.bx, st.by, st.nx, st.ny, st.hw, fill);
+    addStraightHatches(hatchPath(terrain[st.idx]), st.ax, st.ay, st.bx, st.by, st.nx, st.ny, st.len, st.hw);
   }
 
   // Circular fillets bridging bent hex borders, split at aMid so tint changes at the border
@@ -815,10 +816,10 @@ function drawRoadPaths(paths) {
     const uFill = cellFill(f.uIdx, f.uCol, f.uRow);
     const vFill = cellFill(f.vIdx, f.vCol, f.vRow);
     if (uFill === vFill) {
-      fillArcBand(f.ox, f.oy, f.radius, f.a1, f.a2, f.ccw, uFill);
+      fillArcBand(f.ox, f.oy, f.radius, f.a1, f.a2, f.ccw, f.hw, uFill);
     } else {
-      fillArcBand(f.ox, f.oy, f.radius, f.a1, f.aMid, f.ccw, uFill);
-      fillArcBand(f.ox, f.oy, f.radius, f.aMid, f.a2, f.ccw, vFill);
+      fillArcBand(f.ox, f.oy, f.radius, f.a1, f.aMid, f.ccw, f.hw, uFill);
+      fillArcBand(f.ox, f.oy, f.radius, f.aMid, f.a2, f.ccw, f.hw, vFill);
     }
     const uP = hatchPath(terrain[f.uIdx]);
     const vP = hatchPath(terrain[f.vIdx]);
@@ -828,44 +829,44 @@ function drawRoadPaths(paths) {
       const ang = f.a1 + f.sweep * frac;
       const ca = Math.cos(ang), sa = Math.sin(ang);
       const p = frac < 0.5 ? uP : vP;
-      p.moveTo(f.ox + ca * (f.radius + hw - tick), f.oy + sa * (f.radius + hw - tick));
-      p.lineTo(f.ox + ca * (f.radius + hw + tick), f.oy + sa * (f.radius + hw + tick));
-      p.moveTo(f.ox + ca * (f.radius - hw - tick), f.oy + sa * (f.radius - hw - tick));
-      p.lineTo(f.ox + ca * (f.radius - hw + tick), f.oy + sa * (f.radius - hw + tick));
+      p.moveTo(f.ox + ca * (f.radius + f.hw - tick), f.oy + sa * (f.radius + f.hw - tick));
+      p.lineTo(f.ox + ca * (f.radius + f.hw + tick), f.oy + sa * (f.radius + f.hw + tick));
+      p.moveTo(f.ox + ca * (f.radius - f.hw - tick), f.oy + sa * (f.radius - f.hw - tick));
+      p.lineTo(f.ox + ca * (f.radius - f.hw + tick), f.oy + sa * (f.radius - f.hw + tick));
     }
   }
 
-  // Endpoints (1 edge), cities, and junctions (3+ edges): hub and trimmed spokes
+  // Endpoints (1 edge), cities, size transitions, and junctions (3+ edges): hub and trimmed spokes
   for (const hub of layout.hubs) {
     const fill = cellFill(hub.idx, hub.col, hub.row);
     const p = hatchPath(terrain[hub.idx]);
     ctx.beginPath();
-    ctx.arc(hub.cx, hub.cy, hw, 0, Math.PI * 2);
+    ctx.arc(hub.cx, hub.cy, hub.hw, 0, Math.PI * 2);
     ctx.fillStyle = fill;
     ctx.fill();
 
     for (let j = 0; j < hub.spokes.length; j++) {
       const sp = hub.spokes[j];
       if (sp.len <= 1e-3) continue;
-      bandQuad(hub.cx, hub.cy, sp.ex, sp.ey, sp.nx, sp.ny, hw, fill);
+      bandQuad(hub.cx, hub.cy, sp.ex, sp.ey, sp.nx, sp.ny, sp.hw, fill);
       const count = Math.round(sp.len / step);
       for (let k = 0; k < count; k++) {
         const frac = (k + 0.5) / count;
         const px = hub.cx + (sp.ex - hub.cx) * frac;
         const py = hub.cy + (sp.ey - hub.cy) * frac;
         for (const side of [1, -1]) {
-          const ex = px + side * sp.nx * hw, ey = py + side * sp.ny * hw;
-          let insideOther = false;
-          for (let m = 0; m < hub.spokes.length; m++) {
+          const ex = px + side * sp.nx * sp.hw, ey = py + side * sp.ny * sp.hw;
+          let insideOther = Math.hypot(ex - hub.cx, ey - hub.cy) < hub.hw;
+          for (let m = 0; !insideOther && m < hub.spokes.length; m++) {
             if (m === j) continue;
-            if (segDist(ex, ey, hub.cx, hub.cy, hub.spokes[m].mx, hub.spokes[m].my) < hw) {
+            if (segDist(ex, ey, hub.cx, hub.cy, hub.spokes[m].mx, hub.spokes[m].my) < hub.spokes[m].hw) {
               insideOther = true;
               break;
             }
           }
           if (insideOther) continue;
-          p.moveTo(px + side * sp.nx * (hw - tick), py + side * sp.ny * (hw - tick));
-          p.lineTo(px + side * sp.nx * (hw + tick), py + side * sp.ny * (hw + tick));
+          p.moveTo(px + side * sp.nx * (sp.hw - tick), py + side * sp.ny * (sp.hw - tick));
+          p.lineTo(px + side * sp.nx * (sp.hw + tick), py + side * sp.ny * (sp.hw + tick));
         }
       }
     }
@@ -917,7 +918,7 @@ function drawRoadLabels() {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(ang);
-    const dy = -(0.18 * s + px * 0.7);  // sit just above the band
+    const dy = -(roadHalfWidth(road.size) * s + px * 0.7);  // sit just above the band
     ctx.lineWidth = 3;
     ctx.strokeStyle = "rgba(244, 238, 222, 0.8)";
     ctx.strokeText(road.name, 0, dy);
@@ -1750,8 +1751,10 @@ function applyMap(data) {
   if (map) {
     map.terrain = JSON.parse(map.terrain);
     map.regionLabels ??= [];
-    // Older maps store each road as a bare cell list.
-    map.roads = map.roads.map(r => Array.isArray(r) ? { path: r } : r);
+    // Older maps store each road as a bare cell list or omit `size`.
+    map.roads = map.roads.map(r => Array.isArray(r)
+      ? { size: DEFAULT_ROAD_SIZE, path: r }
+      : { size: DEFAULT_ROAD_SIZE, ...r });
   }
   syncTerrainCache(prev, map);
   if (!map) {
