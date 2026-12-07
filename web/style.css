@@ -110,6 +110,7 @@ canvas.edit-paint,
 canvas.edit-road { cursor: crosshair; }
 canvas.edit-select { cursor: default; }
 canvas.edit-city { cursor: cell; }
+canvas.edit-region { cursor: cell; }
 canvas.edit-pan { cursor: grab; }
 canvas.dragging { cursor: grabbing; }
 canvas.over-token { cursor: pointer; }

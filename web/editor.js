@@ -9,7 +9,9 @@
 // every other open window through the live map subscription. Undo sends the
 // inverse edit.
 
-import { applyFeatureOps, normalizeFeatures, MAX_NAME_LENGTH } from "../convex/features.ts";
+import { applyFeatureOps, normalizeFeatures, MAX_NAME_LENGTH,
+  MIN_LABEL_SIZE, MAX_LABEL_SIZE, DEFAULT_LABEL_SIZE } from "../convex/features.ts";
+import { labelBounds } from "./region-labels.js";
 
 // The viewer's state and helpers, handed over by app.js in initEditor (this
 // module doesn't import app.js: Vite's HMR can instantiate one side of an
@@ -30,13 +32,15 @@ const exportBtn = document.getElementById("exportBtn");
 const saveStatusEl = document.getElementById("saveStatus");
 
 const TOOL_HINTS = {
-  select: "Click a city or road to select it · drag a city to move it · " +
+  select: "Click a city, region label or road to select it · drag a city or label to move it · " +
           "drag empty ground to pan · double-click a city to rename it.",
   paint: "Drag to paint · <kbd>Alt</kbd>-click picks up a terrain · " +
          "<kbd>[</kbd> <kbd>]</kbd> brush size · right-drag or " +
          "<kbd>Space</kbd>-drag pans.",
   city: "Click a hex to found a city there · clicking an existing city " +
         "selects it.",
+  region: "Click a hex to name a region · drag an existing label to move it · " +
+          "names and text sizes save automatically.",
   road: "Click hexes to lay waypoints · double-click or <kbd>Enter</kbd> " +
         "finishes · <kbd>Backspace</kbd> drops the last waypoint · " +
         "<kbd>Esc</kbd> cancels.",
@@ -54,10 +58,10 @@ const edit = {
   space: false,      // Space held: left-drag pans in every tool
   mapKey: null,      // map (slug + grid) that the history below belongs to
   paletteKey: null,
-  selected: null,    // { type: "city" | "road", id }
+  selected: null,    // { type: "city" | "road" | "region", id }
   stroke: null,      // Map idx -> terrain before, during a paint drag
   lastPaint: null,   // last brushed cell of the stroke, for gap-free drags
-  move: null,        // { id, old, col, row } while dragging a city
+  move: null,        // { type, id, old, col, row } while dragging a city or label
   rename: null,      // { type, id, name } while a name field is being typed in
   road: null,        // { path: [[c, r]...], marks: [path length per waypoint] }
   undo: [],          // [{ forward, inverse }], each { cells } or { ops }
@@ -70,11 +74,15 @@ const edit = {
 
 const findCity = id => app.map && app.map.cities.find(c => c.id === id);
 const findRoad = id => app.map && app.map.roads.find(r => r.id === id);
+const findLabel = id => app.map && app.map.regionLabels.find(r => r.id === id);
+const findItem = sel => sel.type === "region" ? findLabel(sel.id) :
+  sel.type === "city" ? findCity(sel.id) : findRoad(sel.id);
+const labelRecord = l => ({ id: l.id, name: l.name, col: l.col, row: l.row, size: l.size });
 
 function selectedItem() {
   const sel = edit.selected;
   if (!sel) return null;
-  return (sel.type === "city" ? findCity(sel.id) : findRoad(sel.id)) || null;
+  return findItem(sel) || null;
 }
 
 // Plain records in exactly the shape maps:editFeatures validates.
@@ -147,7 +155,7 @@ function setPaletteTerrain(id) {
 }
 
 function updateCursor() {
-  for (const t of ["select", "paint", "city", "road"]) {
+  for (const t of ["select", "paint", "city", "road", "region"]) {
     app.canvas.classList.toggle("edit-" + t, edit.active && !edit.space && edit.tool === t);
   }
   app.canvas.classList.toggle("edit-pan", edit.active && edit.space);
@@ -210,9 +218,9 @@ function optimisticFeatures(store, { slug, ops }) {
   const data = store.getQuery(app.api.get, { slug });
   if (!data) return;
   try {
-    const { cities, roads } = normalizeFeatures(data.cities, data.roads);
+    const { cities, roads, regionLabels } = normalizeFeatures(data.cities, data.roads, data.regionLabels);
     store.setQuery(app.api.get, { slug },
-      { ...data, ...applyFeatureOps(cities, roads, ops, data.meta.cols, data.meta.rows) });
+      { ...data, ...applyFeatureOps(cities, roads, ops, data.meta.cols, data.meta.rows, regionLabels) });
   } catch (_) {
     // Invalid here means invalid on the server too; its error is reported.
   }
@@ -232,9 +240,10 @@ function send(change) {
   const { cols, rows } = app.map.meta;
   if (change.ops) {
     try {
-      const next = applyFeatureOps(app.map.cities, app.map.roads, change.ops, cols, rows);
+      const next = applyFeatureOps(app.map.cities, app.map.roads, change.ops, cols, rows, app.map.regionLabels);
       app.map.cities = next.cities;
       app.map.roads = next.roads;
+      app.map.regionLabels = next.regionLabels;
     } catch (err) {
       edit.saveError = errorText(err);
       updateSaveStatus();
@@ -383,11 +392,11 @@ export function editorMapApplied() {
     }
   }
   if (edit.move) {
-    const city = findCity(edit.move.id);
+    const city = findItem(edit.move);
     if (city) { city.col = edit.move.col; city.row = edit.move.row; } else edit.move = null;
   }
   if (edit.rename) {
-    const item = edit.rename.type === "city" ? findCity(edit.rename.id) : findRoad(edit.rename.id);
+    const item = findItem(edit.rename);
     if (item) setLocalName(item, edit.rename.name, edit.rename.type === "road");
   }
   if (edit.selected && !selectedItem()) select(null);
@@ -412,11 +421,20 @@ export function editorPointerDown(e, h, sx, sy) {
     app.scheduleDraw();
     return true;
   }
-  if (edit.tool === "select") {
+  if (edit.tool === "select" || edit.tool === "region") {
+    // City markers retain priority in Select when a label overlaps one.
+    const label = edit.tool === "select" && cityAt(sx, sy) ? null : labelAt(sx, sy);
+    if (label) {
+      select({ type: "region", id: label.id });
+      edit.move = { type: "region", id: label.id, old: labelRecord(label), col: label.col, row: label.row,
+        startCol: h.col, startRow: h.row };
+      return true;
+    }
+    if (edit.tool === "region") return false;
     const city = cityAt(sx, sy);
     if (!city) return false;
     select({ type: "city", id: city.id });
-    edit.move = { id: city.id, old: cityRecord(city), col: city.col, row: city.row };
+    edit.move = { type: "city", id: city.id, old: cityRecord(city), col: city.col, row: city.row };
     return true;
   }
   return false;
@@ -426,6 +444,16 @@ export function editorPointerMove(h) {
   if (edit.stroke) {
     paintAt(h);
   } else if (edit.move && app.inMap(h.col, h.row)) {
+    if (edit.move.type === "region") {
+      const mv = edit.move, label = findLabel(mv.id);
+      const col = mv.old.col + h.col - mv.startCol, row = mv.old.row + h.row - mv.startRow;
+      if (label && app.inMap(col, row)) {
+        label.col = mv.col = col;
+        label.row = mv.row = row;
+        renderSelection();
+      }
+      return;
+    }
     const city = findCity(edit.move.id);
     if (!city) return;
     const taken = app.map.cities.some(c => c !== city && c.col === h.col && c.row === h.row);
@@ -442,6 +470,11 @@ export function editorPointerUp() {
   const mv = edit.move;
   edit.move = null;
   if (mv && (mv.col !== mv.old.col || mv.row !== mv.old.row)) {
+    if (mv.type === "region") {
+      record({ ops: [{ op: "upsertRegionLabel", label: { ...mv.old, col: mv.col, row: mv.row } }] },
+             { ops: [{ op: "upsertRegionLabel", label: mv.old }] });
+      return;
+    }
     record({ ops: [{ op: "upsertCity", city: { ...mv.old, col: mv.col, row: mv.row } }] },
            { ops: [{ op: "upsertCity", city: mv.old }] });
   }
@@ -450,6 +483,17 @@ export function editorPointerUp() {
 // A click that no tool claimed on press. Returns true if it was handled.
 export function editorClick(h, sx, sy) {
   if (!edit.active || edit.space) return false;
+  if (edit.tool === "region") {
+    if (app.inMap(h.col, h.row)) {
+      const label = { id: newId("l"), name: "New Region", col: h.col, row: h.row, size: DEFAULT_LABEL_SIZE };
+      if (record({ ops: [{ op: "upsertRegionLabel", label }] },
+                 { ops: [{ op: "deleteRegionLabel", id: label.id }] })) {
+        select({ type: "region", id: label.id });
+        focusNameInput();
+      }
+    }
+    return true;
+  }
   if (edit.tool === "select") {
     const road = roadAt(sx, sy);
     select(road ? { type: "road", id: road.id } : null);
@@ -474,6 +518,14 @@ export function editorClick(h, sx, sy) {
 
 export function editorDoubleClick(sx, sy) {
   if (!edit.active) return;
+  if (edit.tool === "region" || edit.tool === "select") {
+    const label = edit.tool === "select" && cityAt(sx, sy) ? null : labelAt(sx, sy);
+    if (label) {
+      select({ type: "region", id: label.id });
+      focusNameInput();
+      return;
+    }
+  }
   if (edit.tool === "road") {
     finishRoad();
   } else if (edit.tool === "select" || edit.tool === "city") {
@@ -510,6 +562,7 @@ export function editorKeyDown(e) {
     case "b": case "B": setTool("paint"); return true;
     case "c": case "C": setTool("city"); return true;
     case "r": case "R": setTool("road"); return true;
+    case "l": case "L": setTool("region"); return true;
     case "[": setBrush(edit.brush - 1); return true;
     case "]": setBrush(edit.brush + 1); return true;
     case "Enter":
@@ -583,6 +636,18 @@ function finishStroke() {
 }
 
 // ---------------------------------------------------------------- cities
+
+function labelAt(sx, sy) {
+  app.ctx.save();
+  try {
+    return [...app.map.regionLabels].reverse().find(label => {
+      const b = labelBounds(app.ctx, label, app.worldOf, app.view);
+      return Math.abs(sx - b.x) <= b.width / 2 && Math.abs(sy - b.y) <= b.height / 2;
+    });
+  } finally {
+    app.ctx.restore();
+  }
+}
 
 function uniqueCityName(base) {
   const names = new Set(app.map.cities.map(c => c.name));
@@ -706,7 +771,10 @@ function select(sel) {
 function deleteSelected() {
   const sel = edit.selected, item = selectedItem();
   if (!item) return;
-  if (sel.type === "city") {
+  if (sel.type === "region") {
+    record({ ops: [{ op: "deleteRegionLabel", id: item.id }] },
+           { ops: [{ op: "upsertRegionLabel", label: labelRecord(item) }] });
+  } else if (sel.type === "city") {
     record({ ops: [{ op: "deleteCity", id: item.id }] },
            { ops: [{ op: "upsertCity", city: cityRecord(item) }] });
   } else {
@@ -737,7 +805,7 @@ function setLocalName(item, name, optional) {
 // don't. The item is looked up by id at each event, since live updates
 // replace the map objects underneath.
 function nameField(sel, { optional, placeholder }) {
-  const find = () => (sel.type === "city" ? findCity(sel.id) : findRoad(sel.id));
+  const find = () => findItem(sel);
   const input = el("input", {
     type: "text", className: "name", value: find().name || "",
     placeholder, maxLength: MAX_NAME_LENGTH, spellcheck: false,
@@ -769,7 +837,11 @@ function nameField(sel, { optional, placeholder }) {
     input.value = name;
     if (name === startName) return;
     let saved;
-    if (sel.type === "city") {
+    if (sel.type === "region") {
+      const old = { ...labelRecord(item), name: startName };
+      saved = record({ ops: [{ op: "upsertRegionLabel", label: { ...old, name } }] },
+                     { ops: [{ op: "upsertRegionLabel", label: old }] });
+    } else if (sel.type === "city") {
       const old = { ...cityRecord(item), name: startName };
       saved = record({ ops: [{ op: "upsertCity", city: { ...old, name } }] },
                      { ops: [{ op: "upsertCity", city: old }] });
@@ -812,7 +884,35 @@ function renderSelection() {
   del.title = "Delete (Del)";
   del.addEventListener("click", deleteSelected);
 
-  if (sel.type === "city") {
+  if (sel.type === "region") {
+    const size = el("input", { type: "number", min: MIN_LABEL_SIZE, max: MAX_LABEL_SIZE,
+      step: 1, value: item.size });
+    size.addEventListener("change", () => {
+      const label = findLabel(sel.id);
+      if (!label) return;
+      if (!record({ ops: [{ op: "upsertRegionLabel", label: { ...labelRecord(label), size: Number(size.value) } }] },
+                  { ops: [{ op: "upsertRegionLabel", label: labelRecord(label) }] })) size.value = label.size;
+    });
+    const adjust = delta => {
+      const label = findLabel(sel.id);
+      if (!label) return;
+      size.value = Math.max(MIN_LABEL_SIZE, Math.min(MAX_LABEL_SIZE, label.size + delta));
+      size.dispatchEvent(new Event("change"));
+    };
+    const smaller = el("button", { type: "button", title: "Decrease text size" }, "−");
+    const larger = el("button", { type: "button", title: "Increase text size" }, "+");
+    smaller.setAttribute("aria-label", "Decrease text size");
+    larger.setAttribute("aria-label", "Increase text size");
+    smaller.addEventListener("click", () => adjust(-1));
+    larger.addEventListener("click", () => adjust(1));
+    selectionEl.append(
+      el("div", { className: "selhead" }, "Region label"),
+      el("label", { className: "field" }, "Name", nameField(sel, { optional: false, placeholder: "Region name" })),
+      el("label", { className: "field" }, "Text size (px)", size),
+      el("div", { className: "editActions" }, smaller, larger),
+      el("p", { className: "muted" }, `(${item.col}, ${item.row}) · Drag label to move · Enter saves name; Esc reverts.`),
+      del);
+  } else if (sel.type === "city") {
     const kind = el("select", { title: "City size" });
     for (const [v, label] of CITY_KINDS) {
       kind.append(el("option", { value: v, selected: item.kind === v }, label));
@@ -875,6 +975,13 @@ export function drawEditorOverlay() {
     app.ctx.setLineDash([6, 4]);
     strokePolyline(item.path);
     app.ctx.setLineDash([]);
+  } else if (item && edit.selected.type === "region") {
+    app.ctx.save();
+    const b = labelBounds(app.ctx, item, app.worldOf, app.view);
+    app.ctx.strokeStyle = "#ffd75e";
+    app.ctx.lineWidth = 2;
+    app.ctx.strokeRect(b.x - b.width / 2, b.y - b.height / 2, b.width, b.height);
+    app.ctx.restore();
   } else if (item) {
     const [x, y] = screenOf(item.col, item.row);
     app.ctx.beginPath();

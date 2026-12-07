@@ -35,7 +35,8 @@ Production builds need that deployment's `VITE_CONVEX_URL`.
 - `maps:setTerrain` atomically applies `{ col, row, terrain }` cell edits
   and updates counts.
 - `maps:editFeatures` applies city/road ops (`upsertCity`, `deleteCity`,
-  `upsertRoad`, `deleteRoad`) by id against current server state.
+  `upsertRoad`, `deleteRoad`) and region-label ops (`upsertRegionLabel`,
+  `deleteRegionLabel`) by id against current server state.
 - Remote updates preserve the camera, measurement pins, and terrain focus.
   Dimension changes refit the map; switching maps resets local selection.
 - **Open…** imports a JSON file into Convex, making it visible to all clients.
@@ -60,12 +61,15 @@ Press **E** (or tick **Edit**) to edit the selected map. Tools:
   size 1–7 hexes (<kbd>[</kbd> <kbd>]</kbd>), <kbd>Alt</kbd>-click picks up
   a terrain. Right-drag or <kbd>Space</kbd>-drag pans.
 - **City** <kbd>C</kbd>: click a hex to found a city, then type its name.
+- **Region** <kbd>L</kbd>: click a hex to place an area name without a city
+  or boundary. Rename it in the sidebar; use **−**/**+** or the text-size
+  field (8–72 px) to resize just that label. Drag a label to reposition it.
 - **Road** <kbd>R</kbd>: click waypoints (joined by straight hex lines);
   double-click or <kbd>Enter</kbd> finishes, <kbd>Backspace</kbd> drops the
   last waypoint, <kbd>Esc</kbd> cancels.
-- **Select** <kbd>V</kbd>: click a city or road to rename it (road names are
+- **Select** <kbd>V</kbd>: click a city, region label or road to rename it (road names are
   optional), change a city's size, or delete it (<kbd>Del</kbd>); drag a
-  city to move it.
+  city or region label to move it.
 
 Every change saves as soon as it's made (a paint stroke on release, a
 rename on Enter or blur), shows instantly through a Convex optimistic
@@ -77,6 +81,15 @@ by sending the inverse edit. **Export JSON** downloads the current map in the
 Maps stored before edit mode keep working: bare road lists and missing ids
 are normalized on read (ids derive from position), and the first city/road
 edit persists them.
+
+Region labels are stored with the map as `regionLabels` entries
+`{ id, name, col, row, size }`; older maps default to an empty list.
+Positions anchor to hex centers during pan and zoom. Size is in CSS screen
+pixels, independent of zoom, like city names. Labels remain visible outside
+Edit mode and are included in JSON exports.
+
+Region-label regression checks (Node 22.18+):
+`node --test scripts/region-*.test.mjs`.
 
 ## Tokens
 

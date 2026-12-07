@@ -1,6 +1,6 @@
 import { queryGeneric as query, mutationGeneric as mutation } from "convex/server";
 import { v } from "convex/values";
-import { mapData, city, road } from "./schema";
+import { mapData, city, road, regionLabel } from "./schema";
 import { normalizeFeatures, applyFeatureOps } from "./features";
 
 export const list = query({
@@ -16,7 +16,7 @@ export const get = query({
   args: { slug: v.string() },
   handler: async (ctx, { slug }) => {
     const data = (await ctx.db.query("maps").withIndex("by_slug", q => q.eq("slug", slug)).unique())?.data;
-    return data ? { ...data, ...normalizeFeatures(data.cities, data.roads) } : null;
+    return data ? { ...data, ...normalizeFeatures(data.cities, data.roads, data.regionLabels) } : null;
   },
 });
 
@@ -38,7 +38,10 @@ export const put = mutation({
     data.counts = counts;
     data.meta.slug = slug;
     // Store cities and roads with ids so edits can address them.
-    Object.assign(data, normalizeFeatures(data.cities, data.roads));
+    Object.assign(data, normalizeFeatures(data.cities, data.roads, data.regionLabels));
+    // Imports use the same label validation as interactive edits.
+    data.regionLabels = applyFeatureOps([], [], (data.regionLabels || []).map(label =>
+      ({ op: "upsertRegionLabel" as const, label })), cols, rows).regionLabels;
     const old = await ctx.db.query("maps").withIndex("by_slug", q => q.eq("slug", slug)).unique();
     if (old) {
       await ctx.db.replace(old._id, { slug, data });
@@ -77,6 +80,8 @@ export const setTerrain = mutation({
 });
 
 const featureOp = v.union(
+  v.object({ op: v.literal("upsertRegionLabel"), label: regionLabel }),
+  v.object({ op: v.literal("deleteRegionLabel"), id: v.string() }),
   v.object({ op: v.literal("upsertCity"), city }),
   v.object({ op: v.literal("deleteCity"), id: v.string() }),
   v.object({ op: v.literal("upsertRoad"), road }),
@@ -91,8 +96,8 @@ export const editFeatures = mutation({
   handler: async (ctx, { slug, ops }) => {
     const doc = await ctx.db.query("maps").withIndex("by_slug", q => q.eq("slug", slug)).unique();
     if (!doc) throw new Error("Map not found");
-    const { cities, roads } = normalizeFeatures(doc.data.cities, doc.data.roads);
-    const next = applyFeatureOps(cities, roads, ops, doc.data.meta.cols, doc.data.meta.rows);
+    const { cities, roads, regionLabels } = normalizeFeatures(doc.data.cities, doc.data.roads, doc.data.regionLabels);
+    const next = applyFeatureOps(cities, roads, ops, doc.data.meta.cols, doc.data.meta.rows, regionLabels);
     await ctx.db.patch(doc._id, { data: { ...doc.data, ...next } });
   },
 });
