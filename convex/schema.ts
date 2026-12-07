@@ -5,7 +5,12 @@ export const city = v.object({
   id: v.string(), name: v.string(), col: v.number(), row: v.number(), kind: v.string(),
 });
 const roadPath = v.array(v.array(v.number()));
-export const road = v.object({ id: v.string(), name: v.optional(v.string()), path: roadPath });
+export const road = v.object({
+  id: v.string(),
+  name: v.optional(v.string()),
+  size: v.optional(v.string()),
+  path: roadPath,
+});
 export const regionLabel = v.object({
   id: v.string(), name: v.string(), col: v.number(), row: v.number(), size: v.number(),
 });
@@ -33,7 +38,7 @@ export const mapData = v.object({
   })),
   // Older maps store a road as its bare cell list; edits write objects.
   roads: v.array(v.union(roadPath, v.object({
-    id: v.optional(v.string()), name: v.optional(v.string()), path: roadPath,
+    id: v.optional(v.string()), name: v.optional(v.string()), size: v.optional(v.string()), path: roadPath,
   }))),
 });
 

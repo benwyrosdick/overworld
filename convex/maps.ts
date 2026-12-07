@@ -39,7 +39,7 @@ export const list = query({
   })),
 });
 
-// Cities and roads always come back with ids and roads as {id, name?, path},
+// Cities and roads always come back with ids and roads as {id, name?, size, path},
 // whatever shape they are stored in, so clients can address them.
 export const get = query({
   args: { slug: v.string() },

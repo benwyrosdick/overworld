@@ -10,10 +10,10 @@
 // inverse edit.
 
 import { applyFeatureOps, normalizeFeatures, MAX_NAME_LENGTH,
-  MIN_LABEL_SIZE, MAX_LABEL_SIZE, DEFAULT_LABEL_SIZE } from "../convex/features.ts";
+  MIN_LABEL_SIZE, MAX_LABEL_SIZE, DEFAULT_LABEL_SIZE, DEFAULT_ROAD_SIZE } from "../convex/features.ts";
 import { labelBounds } from "./region-labels.js";
 import {
-  buildRoadLayout, distanceToRoadPath, traceRoadPath,
+  buildRoadLayout, distanceToRoadPath, ROAD_TICK, roadHalfWidth, traceRoadPath,
 } from "./roads.js";
 
 // The viewer's state and helpers, handed over by app.js in initEditor (this
@@ -50,6 +50,12 @@ const TOOL_HINTS = {
 };
 
 const CITY_KINDS = [["capital", "Capital"], ["major", "Major city"], ["town", "Town"]];
+const ROAD_SIZES = [
+  ["trail", "Trail"],
+  ["secondary", "Secondary road"],
+  ["main", "Main road"],
+  ["trade", "Trade route (highway)"],
+];
 const UNDO_LIMIT = 200;
 const TERRAIN_CHUNK = 4000;  // maps:setTerrain takes at most 8192 cells a call
 
@@ -94,7 +100,11 @@ function cityRecord(c) {
 }
 
 function roadRecord(r) {
-  const out = { id: r.id, path: r.path.map(cell => [cell[0], cell[1]]) };
+  const out = {
+    id: r.id,
+    size: r.size || DEFAULT_ROAD_SIZE,
+    path: r.path.map(cell => [cell[0], cell[1]]),
+  };
   if (r.name) out.name = r.name;
   return out;
 }
@@ -728,7 +738,7 @@ function finishRoad() {
   const r = edit.road;
   edit.road = null;
   if (r && r.path.length >= 2 && app.map) {
-    const road = { id: newId("r"), path: r.path };
+    const road = { id: newId("r"), size: DEFAULT_ROAD_SIZE, path: r.path };
     if (record({ ops: [{ op: "upsertRoad", road }] },
                { ops: [{ op: "deleteRoad", id: road.id }] }) && edit.active) {
       select({ type: "road", id: road.id });
@@ -738,16 +748,26 @@ function finishRoad() {
   app.scheduleDraw();
 }
 
-// Nearest road centre-line under the pointer (screen px).
+// Nearest road centre-line under the pointer (screen px), using each road's
+// own band + hatch half-width so wider roads are easy to grab and narrower
+// trails don't steal clicks from neighbouring roads.
 function roadAt(sx, sy) {
   const s = app.view.scale;
   const cols = app.map.meta.cols;
   const layout = buildRoadLayout(
-    app.map.roads.map(r => r.path), app.map.cities, cols, app.worldOf, app.view, 0.225 * s);
-  let best = null, bestD = Math.max(6, s * 0.3);
+    app.map.roads, app.map.cities, cols, app.worldOf, app.view, hw => hw + ROAD_TICK * s);
+  let best = null, bestOut = Infinity, bestD = Infinity;
   for (const road of app.map.roads) {
+    const hw = roadHalfWidth(road.size) * s;
+    const hit = Math.max(6, hw + ROAD_TICK * s);
     const d = distanceToRoadPath(sx, sy, road.path, layout, cols);
-    if (d <= bestD) { best = road; bestD = d; }
+    if (d > hit) continue;
+    const out = Math.max(0, d - hw);
+    if (out < bestOut || (out === bestOut && d <= bestD)) {
+      best = road;
+      bestOut = out;
+      bestD = d;
+    }
   }
   return best;
 }
@@ -925,11 +945,23 @@ function renderSelection() {
       el("p", { className: "muted" }, `(${item.col}, ${item.row}) · ${app.nameOf[id] || id}`),
       del);
   } else {
+    const currentSize = item.size || DEFAULT_ROAD_SIZE;
+    const size = el("select", { title: "Road size" });
+    for (const [v, label] of ROAD_SIZES) {
+      size.append(el("option", { value: v, selected: currentSize === v }, label));
+    }
+    size.addEventListener("change", () => {
+      const road = findRoad(sel.id);
+      if (!road) return;
+      record({ ops: [{ op: "upsertRoad", road: { ...roadRecord(road), size: size.value } }] },
+             { ops: [{ op: "upsertRoad", road: roadRecord(road) }] });
+    });
     const n = item.path.length - 1;
     selectionEl.append(
       el("div", { className: "selhead" }, "Road"),
       el("label", { className: "field" }, "Name",
          nameField(sel, { optional: true, placeholder: "Unnamed (optional)" })),
+      el("label", { className: "field" }, "Size", size),
       el("p", { className: "muted" },
          `${app.fmt(n)} hex${n === 1 ? "" : "es"} · ${app.fmt(n * app.map.meta.hexMiles)} mi`),
       del);
@@ -943,10 +975,11 @@ function screenOf(col, row) {
   return [w.x * app.view.scale + app.view.offX, w.y * app.view.scale + app.view.offY];
 }
 
-function strokeRoad(path, allPaths) {
+function strokeRoad(path, allRoads) {
   const cols = app.map.meta.cols;
+  const s = app.view.scale;
   const layout = buildRoadLayout(
-    allPaths || [path], app.map.cities, cols, app.worldOf, app.view, 0.225 * app.view.scale);
+    allRoads || [path], app.map.cities, cols, app.worldOf, app.view, hw => hw + ROAD_TICK * s);
   traceRoadPath(app.ctx, path, layout, cols);
   app.ctx.stroke();
 }
@@ -959,14 +992,13 @@ export function drawEditorOverlay() {
 
   const item = selectedItem();
   if (item && edit.selected.type === "road") {
-    const allPaths = app.map.roads.map(r => r.path);
     app.ctx.strokeStyle = "rgba(255, 215, 94, 0.35)";
-    app.ctx.lineWidth = Math.max(6, 0.5 * s);
-    strokeRoad(item.path, allPaths);
+    app.ctx.lineWidth = Math.max(6, (roadHalfWidth(item.size) * 2 + 0.14) * s);
+    strokeRoad(item.path, app.map.roads);
     app.ctx.strokeStyle = "#ffd75e";
     app.ctx.lineWidth = 1.5;
     app.ctx.setLineDash([6, 4]);
-    strokeRoad(item.path, allPaths);
+    strokeRoad(item.path, app.map.roads);
     app.ctx.setLineDash([]);
   } else if (item && edit.selected.type === "region") {
     app.ctx.save();
@@ -992,7 +1024,7 @@ export function drawEditorOverlay() {
         (app.hover.col !== last[0] || app.hover.row !== last[1])) {
       path = path.concat(app.hexLine(last[0], last[1], app.hover.col, app.hover.row).slice(1));
     }
-    app.drawRoadPaths([path]);
+    app.drawRoadPaths([{ path, size: DEFAULT_ROAD_SIZE }]);
     app.ctx.strokeStyle = "#ffd75e";
     app.ctx.lineWidth = 1.5;
     app.ctx.setLineDash([5, 4]);
