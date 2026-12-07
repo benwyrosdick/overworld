@@ -1,4 +1,5 @@
 "use strict";
+import { drawRegionLabels } from "./region-labels.js";
 import { ConvexClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import {
@@ -259,6 +260,7 @@ function draw() {
   drawRoads();
   drawRoadLabels();
   drawCities();
+  drawRegionLabels(ctx, map.regionLabels, worldOf, view);
   drawEditorOverlay();
   drawHover();
   drawPins();
@@ -1646,6 +1648,7 @@ function serializeMap(m) {
     counts: { ...m.counts },
     terrain: m.terrain.slice(),
     cities: m.cities.map(c => ({ ...c })),
+    regionLabels: m.regionLabels.map(label => ({ ...label })),
     roads: m.roads.map(r => ({ ...r, path: r.path.map(c => c.slice()) })),
   };
 }
@@ -1680,6 +1683,7 @@ function applyMap(data) {
   map = data ? structuredClone(data) : null;
   if (map) {
     map.terrain = JSON.parse(map.terrain);
+    map.regionLabels ??= [];
     // Older maps store each road as a bare cell list.
     map.roads = map.roads.map(r => Array.isArray(r) ? { path: r } : r);
   }

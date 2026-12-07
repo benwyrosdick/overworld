@@ -6,6 +6,9 @@ export const city = v.object({
 });
 const roadPath = v.array(v.array(v.number()));
 export const road = v.object({ id: v.string(), name: v.optional(v.string()), path: roadPath });
+export const regionLabel = v.object({
+  id: v.string(), name: v.string(), col: v.number(), row: v.number(), size: v.number(),
+});
 
 export const mapData = v.object({
   meta: v.object({
@@ -20,6 +23,8 @@ export const mapData = v.object({
   counts: v.record(v.string(), v.number()),
   // Packed JSON avoids Convex's 8192-element array limit for large grids.
   terrain: v.string(),
+  // Optional for maps created before region naming.
+  regionLabels: v.optional(v.array(regionLabel)),
   // Ids are optional for maps stored before editing existed; normalizeFeatures
   // derives them and the first edit persists them.
   cities: v.array(v.object({

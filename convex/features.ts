@@ -4,7 +4,10 @@
 
 export type City = { id: string; name: string; col: number; row: number; kind: string };
 export type Road = { id: string; name?: string; path: number[][] };
+export type RegionLabel = { id: string; name: string; col: number; row: number; size: number };
 export type FeatureOp =
+  | { op: "upsertRegionLabel"; label: RegionLabel }
+  | { op: "deleteRegionLabel"; id: string }
   | { op: "upsertCity"; city: City }
   | { op: "deleteCity"; id: string }
   | { op: "upsertRoad"; road: Road }
@@ -16,13 +19,17 @@ type StoredRoad = number[][] | (Omit<Road, "id"> & { id?: string });
 
 export const CITY_KINDS = ["capital", "major", "town"];
 export const MAX_NAME_LENGTH = 80;
+// CSS screen pixels, independent of zoom (like city names).
+export const MIN_LABEL_SIZE = 8;
+export const MAX_LABEL_SIZE = 72;
+export const DEFAULT_LABEL_SIZE = 24;
 const MAX_ID_LENGTH = 64;
 
 // Give every city and road a unique id, and every road the {id, name?, path}
 // shape. Items stored without an id get one derived from their position;
 // that is deterministic, so every client sees the same ids for the same
 // stored map until an edit (which normalizes first) persists them.
-export function normalizeFeatures(cities: StoredCity[], roads: StoredRoad[]) {
+export function normalizeFeatures(cities: StoredCity[], roads: StoredRoad[], regionLabels: RegionLabel[] = []) {
   const unique = (seen: Set<string>, id: string | undefined, fallback: string) => {
     let out = id && !seen.has(id) ? id : fallback;
     for (let n = 2; seen.has(out); n++) out = `${fallback}_${n}`;
@@ -31,6 +38,7 @@ export function normalizeFeatures(cities: StoredCity[], roads: StoredRoad[]) {
   };
   const cityIds = new Set<string>(), roadIds = new Set<string>();
   return {
+    regionLabels: regionLabels.map(label => ({ ...label })),
     cities: cities.map((c, i): City => ({ ...c, id: unique(cityIds, c.id, `c${i}`) })),
     roads: roads.map((r, i): Road => Array.isArray(r)
       ? { id: unique(roadIds, undefined, `r${i}`), path: r }
@@ -61,8 +69,10 @@ function checkCell(col: number, row: number, cols: number, rows: number) {
 // someone else already removed is harmless. Throws on invalid input.
 export function applyFeatureOps(
   cities: City[], roads: Road[], ops: FeatureOp[], cols: number, rows: number,
+  regionLabels: RegionLabel[] = [],
 ) {
   const outCities = cities.slice(), outRoads = roads.slice();
+  const outLabels = regionLabels.slice();
   const upsert = <T extends { id: string }>(list: T[], item: T) => {
     const i = list.findIndex(x => x.id === item.id);
     if (i >= 0) list[i] = item; else list.push(item);
@@ -72,7 +82,17 @@ export function applyFeatureOps(
     if (i >= 0) list.splice(i, 1);
   };
   for (const op of ops) {
-    if (op.op === "upsertCity") {
+    if (op.op === "upsertRegionLabel") {
+      const { id, col, row, size } = op.label;
+      checkId(id);
+      checkCell(col, row, cols, rows);
+      if (!Number.isInteger(size) || size < MIN_LABEL_SIZE || size > MAX_LABEL_SIZE) {
+        throw new Error(`Text size must be an integer from ${MIN_LABEL_SIZE} to ${MAX_LABEL_SIZE}`);
+      }
+      upsert(outLabels, { id, name: cleanName(op.label.name, true), col, row, size });
+    } else if (op.op === "deleteRegionLabel") {
+      remove(outLabels, op.id);
+    } else if (op.op === "upsertCity") {
       const { id, col, row, kind } = op.city;
       checkId(id);
       checkCell(col, row, cols, rows);
@@ -98,5 +118,5 @@ export function applyFeatureOps(
       throw new Error("Unknown edit");
     }
   }
-  return { cities: outCities, roads: outRoads };
+  return { cities: outCities, roads: outRoads, regionLabels: outLabels };
 }
