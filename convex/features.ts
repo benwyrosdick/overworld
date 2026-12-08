@@ -21,6 +21,15 @@ type StoredRoad = number[][] | (Omit<Road, "id" | "size"> & { id?: string; size?
 export const CITY_KINDS = ["capital", "major", "town"];
 export const ROAD_SIZES = ["trail", "secondary", "main", "trade"];
 export const DEFAULT_ROAD_SIZE = "main";
+export const RENDER_MODES = ["regular", "colored_pencil"] as const;
+export type RenderMode = (typeof RENDER_MODES)[number];
+export const DEFAULT_RENDER_MODE: RenderMode = "regular";
+
+export function normalizeRenderMode(mode: string | undefined): RenderMode {
+  return mode && (RENDER_MODES as readonly string[]).includes(mode)
+    ? (mode as RenderMode)
+    : DEFAULT_RENDER_MODE;
+}
 export const MAX_NAME_LENGTH = 80;
 // A label's size is its text size in CSS pixels at the reference zoom (the
 // app's default view scale); the drawn size scales with the map's zoom from

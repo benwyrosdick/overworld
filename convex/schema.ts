@@ -21,6 +21,7 @@ export const mapData = v.object({
     seed: v.number(), generated: v.string(),
     cols: v.number(), rows: v.number(), hexMiles: v.number(),
     layout: v.string(), generator: v.string(),
+    renderMode: v.optional(v.string()),
   }),
   terrains: v.array(v.object({
     id: v.string(), name: v.string(), color: v.string(), texture: v.string(),

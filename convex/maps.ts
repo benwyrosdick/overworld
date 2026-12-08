@@ -1,7 +1,9 @@
 import { queryGeneric as query, mutationGeneric as mutation } from "convex/server";
 import { v } from "convex/values";
 import { mapData, city, road, regionLabel } from "./schema";
-import { normalizeFeatures, applyFeatureOps } from "./features";
+import {
+  normalizeFeatures, applyFeatureOps, RENDER_MODES, normalizeRenderMode,
+} from "./features";
 import terrains from "./terrains.json";
 import { validateNewMap, mapSlug } from "./newMap";
 
@@ -45,7 +47,11 @@ export const get = query({
   args: { slug: v.string() },
   handler: async (ctx, { slug }) => {
     const data = (await ctx.db.query("maps").withIndex("by_slug", q => q.eq("slug", slug)).unique())?.data;
-    return data ? { ...data, ...normalizeFeatures(data.cities, data.roads, data.regionLabels) } : null;
+    return data ? {
+      ...data,
+      meta: { ...data.meta, renderMode: normalizeRenderMode(data.meta.renderMode) },
+      ...normalizeFeatures(data.cities, data.roads, data.regionLabels),
+    } : null;
   },
 });
 
@@ -66,6 +72,11 @@ export const put = mutation({
     }
     data.counts = counts;
     data.meta.slug = slug;
+    if (data.meta.renderMode !== undefined &&
+        !(RENDER_MODES as readonly string[]).includes(data.meta.renderMode)) {
+      throw new Error(`Unknown render mode: ${data.meta.renderMode}`);
+    }
+    data.meta.renderMode = normalizeRenderMode(data.meta.renderMode);
     // Store cities and roads with ids so edits can address them.
     Object.assign(data, normalizeFeatures(data.cities, data.roads, data.regionLabels));
     // Imports use the same label validation as interactive edits.
@@ -128,5 +139,19 @@ export const editFeatures = mutation({
     const { cities, roads, regionLabels } = normalizeFeatures(doc.data.cities, doc.data.roads, doc.data.regionLabels);
     const next = applyFeatureOps(cities, roads, ops, doc.data.meta.cols, doc.data.meta.rows, regionLabels);
     await ctx.db.patch(doc._id, { data: { ...doc.data, ...next } });
+  },
+});
+
+export const setRenderMode = mutation({
+  args: { slug: v.string(), renderMode: v.string() },
+  handler: async (ctx, { slug, renderMode }) => {
+    if (!(RENDER_MODES as readonly string[]).includes(renderMode)) {
+      throw new Error(`Unknown render mode: ${renderMode}`);
+    }
+    const doc = await ctx.db.query("maps").withIndex("by_slug", q => q.eq("slug", slug)).unique();
+    if (!doc) throw new Error("Map not found");
+    await ctx.db.patch(doc._id, {
+      data: { ...doc.data, meta: { ...doc.data.meta, renderMode } },
+    });
   },
 });

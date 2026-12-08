@@ -15,6 +15,7 @@ import { labelBounds } from "./region-labels.js";
 import {
   buildRoadLayout, distanceToRoadPath, ROAD_TICK, roadHalfWidth, traceRoadPath,
 } from "./roads.js";
+import { normalizeRenderMode, RENDER_MODE_OPTIONS } from "./render-modes.js";
 
 // The viewer's state and helpers, handed over by app.js in initEditor (this
 // module doesn't import app.js: Vite's HMR can instantiate one side of an
@@ -23,6 +24,7 @@ let app = null;
 
 const editToggle = document.getElementById("editToggle");
 const editPanel = document.getElementById("editPanel");
+const renderModeSelect = document.getElementById("renderModeSelect");
 const paletteEl = document.getElementById("palette");
 const paintOptsEl = document.getElementById("paintOpts");
 const brushInput = document.getElementById("brushSize");
@@ -136,7 +138,14 @@ export function setEditActive(on) {
   }
   updateCursor();
   updateToolHint();
+  syncRenderModeControl();
   app.scheduleDraw();
+}
+
+function syncRenderModeControl() {
+  if (!renderModeSelect) return;
+  const mode = normalizeRenderMode(app && app.map && app.map.meta && app.map.meta.renderMode);
+  renderModeSelect.value = mode;
 }
 
 function setTool(tool) {
@@ -239,6 +248,13 @@ function optimisticFeatures(store, { slug, ops }) {
   }
 }
 
+function optimisticRenderMode(store, { slug, renderMode }) {
+  const data = store.getQuery(app.api.get, { slug });
+  if (!data) return;
+  store.setQuery(app.api.get, { slug },
+    { ...data, meta: { ...data.meta, renderMode } });
+}
+
 function errorText(err) {
   const msg = String((err && err.message) || err);
   const m = /Uncaught Error: ([^\n]*)/.exec(msg);
@@ -266,6 +282,10 @@ function send(change) {
   if (change.cells) {
     for (const c of change.cells) app.setTerrainAt(c.row * cols + c.col, c.terrain);
   }
+  if (change.renderMode !== undefined) {
+    app.setRenderModeLocal(change.renderMode);
+    syncRenderModeControl();
+  }
   const calls = [];
   if (change.cells) {
     for (let i = 0; i < change.cells.length; i += TERRAIN_CHUNK) {
@@ -277,6 +297,11 @@ function send(change) {
   if (change.ops) {
     calls.push(app.client.mutation(app.api.editFeatures, { slug, ops: change.ops },
       { optimisticUpdate: optimisticFeatures }));
+  }
+  if (change.renderMode !== undefined) {
+    calls.push(app.client.mutation(app.api.setRenderMode,
+      { slug, renderMode: change.renderMode },
+      { optimisticUpdate: optimisticRenderMode }));
   }
   edit.saveError = null;
   for (const call of calls) {
@@ -325,6 +350,7 @@ function afterHistoryStep() {
   else renderSelection();
   updateHistoryButtons();
   updateToolHint();
+  syncRenderModeControl();
 }
 
 function updateHistoryButtons() {
@@ -398,10 +424,12 @@ export function editorMapApplied() {
     updateHistoryButtons();
     renderSelection();
     updateToolHint();
+    syncRenderModeControl();
     return;
   }
   if (!app.map) return;
   buildPalette();
+  syncRenderModeControl();
   // Same map, newer server state: carry over what is still only local.
   if (edit.stroke) {
     for (const idx of edit.stroke.keys()) {
@@ -1052,6 +1080,24 @@ export function drawEditorOverlay() {
 }
 
 // ---------------------------------------------------------------- wiring
+
+if (renderModeSelect) {
+  for (const opt of RENDER_MODE_OPTIONS) {
+    const o = document.createElement("option");
+    o.value = opt.id;
+    o.textContent = opt.label;
+    renderModeSelect.appendChild(o);
+  }
+  renderModeSelect.addEventListener("change", () => {
+    if (!app || !app.map) return;
+    const prev = normalizeRenderMode(app.map.meta.renderMode);
+    const next = normalizeRenderMode(renderModeSelect.value);
+    if (next === prev) return;
+    if (!record({ renderMode: next }, { renderMode: prev })) {
+      syncRenderModeControl();
+    }
+  });
+}
 
 editToggle.addEventListener("change", () => setEditActive(editToggle.checked));
 for (const b of editPanel.querySelectorAll("[data-tool]")) {

@@ -14,6 +14,9 @@ import {
 } from "./editor.js";
 import { TOKEN_COLORS, effectiveTokenColor } from "../convex/tokenColors.ts";
 import { initNewMap } from "./new-map.js";
+import {
+  drawColoredPencilTerrainRange, normalizeRenderMode,
+} from "./render-modes.js";
 
 // Overworld Atlas — hex map viewer: pan, zoom, hover info, route measurement.
 // Maps are loaded and updated through Convex subscriptions.
@@ -23,7 +26,7 @@ const SQ3 = Math.sqrt(3);
 const MAPS = {};
 const convexUrl = import.meta.env.VITE_CONVEX_URL;
 const client = convexUrl ? new ConvexClient(convexUrl) : null;
-const api = Object.fromEntries(["list", "get", "put", "create", "setTerrain", "editFeatures"].map(
+const api = Object.fromEntries(["list", "get", "put", "create", "setTerrain", "editFeatures", "setRenderMode"].map(
   name => [name, makeFunctionReference(`maps:${name}`)]));
 const tokenApi = Object.fromEntries(["list", "add", "move", "rename", "setColor", "remove"].map(
   name => [name, makeFunctionReference(`tokens:${name}`)]));
@@ -159,9 +162,25 @@ function scheduleDraw() {
 
 let terrainCache = null;
 
+function currentRenderMode() {
+  return normalizeRenderMode(map && map.meta && map.meta.renderMode);
+}
+
+function setRenderModeLocal(mode) {
+  if (!map) return;
+  const next = normalizeRenderMode(mode);
+  if (map.meta.renderMode === next) return;
+  map.meta.renderMode = next;
+  terrainCache = null;
+  terrainDirty.clear();
+  scheduleDraw();
+}
+
 function cachedTerrain() {
+  const renderMode = currentRenderMode();
   if (terrainCache && terrainCache.map === map &&
-      terrainCache.focus === focusTerrain) {
+      terrainCache.focus === focusTerrain &&
+      terrainCache.renderMode === renderMode) {
     if (!terrainDirty.size) return terrainCache;
     // Painting over the raster only works while fills are opaque; with a
     // legend focus (translucent fills) or a huge change, rebuild instead.
@@ -189,7 +208,7 @@ function cachedTerrain() {
   if (!g.getImageData(Math.floor(camera.offX), Math.floor(camera.offY), 1, 1).data[3]) {
     return null;
   }
-  const cache = { map, focus: focusTerrain, image, scale };
+  const cache = { map, focus: focusTerrain, renderMode, image, scale };
   image.addEventListener("contextlost", () => {
     if (terrainCache === cache) terrainCache = null;
     scheduleDraw();
@@ -293,6 +312,13 @@ function drawTerrain(ctx, view, W, H) {
 
 // Terrain fills, seams and glyphs for the cell block rows r0..r1 × cols c0..c1.
 function drawTerrainRange(ctx, s, offX, offY, r0, r1, c0, c1) {
+  if (currentRenderMode() === "colored_pencil") {
+    drawColoredPencilTerrainRange(ctx, s, offX, offY, r0, r1, c0, c1, {
+      map, defOf, focusTerrain, CORNER_X, CORNER_Y, SHADE_AMTS,
+      GLYPH_COUNTS, addHexPath, mottleLevel, hexRng, glyphKindOf,
+    });
+    return;
+  }
   const cols = map.meta.cols, terrain = map.terrain;
 
   // Batch hexes by (terrain, mottle level) into Path2D objects: the per-hex
@@ -1743,6 +1769,7 @@ function rebuildSelector() {
 function syncTerrainCache(prev, next) {
   const same = prev && next && terrainCache && terrainCache.map === prev &&
     prev.meta.cols === next.meta.cols && prev.meta.rows === next.meta.rows &&
+    normalizeRenderMode(prev.meta.renderMode) === normalizeRenderMode(next.meta.renderMode) &&
     prev.terrains.length === next.terrains.length &&
     prev.terrains.every((t, i) => t.id === next.terrains[i].id &&
       t.color === next.terrains[i].color && t.texture === next.terrains[i].texture);
@@ -1801,6 +1828,7 @@ function applyMap(data) {
   // subscription's cached query result.
   map = data ? structuredClone(data) : null;
   if (map) {
+    map.meta.renderMode = normalizeRenderMode(map.meta.renderMode);
     map.terrain = JSON.parse(map.terrain);
     map.regionLabels ??= [];
     // Older maps store each road as a bare cell list or omit `size`.
@@ -2124,7 +2152,7 @@ initEditor({
   get nameOf() { return nameOf; },
   get selectedSlug() { return selectedSlug; },
   client, api, canvas, ctx, measureToggle, scheduleDraw, worldOf, hexLine,
-  hexesWithin, inMap, fmt, addHexPath, setTerrainAt, updateHexInfo,
+  hexesWithin, inMap, fmt, addHexPath, setTerrainAt, setRenderModeLocal, updateHexInfo,
   drawRoadPaths, serializeMap,
   clearTokenSelection: () => { if (selectedTokenId) selectToken(null); },
 });

@@ -235,6 +235,23 @@ button:disabled { opacity: 0.5; cursor: default; }
   border-color: var(--accent);
   background: #17304f;
 }
+.render-mode {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+.render-mode select {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 13px;
+}
+.render-mode select:focus { outline: none; border-color: var(--accent); }
 .tools {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
