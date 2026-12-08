@@ -117,30 +117,64 @@ test("roadHalfWidth maps each size narrowest to widest and defaults to main", ()
   assert.ok(roadHalfWidth("main") < roadHalfWidth("trade"));
 });
 
-test("mixed-size junctions size the hub to the widest road while spokes keep their own widths", () => {
+test("mixed-size junction follows the two widest exits while narrower branches join its midpoint", () => {
   const cols = 10;
   const view = { scale: 40, offX: 0, offY: 0 };
   const s = view.scale;
-  // Trade route runs W -> C -> E; Trail branches north from C; Secondary meets at C -> SE
-  const trade = { size: "trade", path: [[1, 2], [2, 2], [3, 2]] };
-  const trail = { size: "trail", path: [[2, 2], [2, 1], [2, 0]] };
-  const layout = buildRoadLayout([trade, trail], [], cols, worldOf, view, hw => hw + ROAD_TICK * s);
+  // Main road bends 60° through (3,3): SW (3,4) -> (3,3) -> E (4,3); trail joins from NW (3,2).
+  const main = { size: "main", path: [[2, 5], [3, 4], [3, 3], [4, 3], [5, 3]] };
+  const trail = { size: "trail", path: [[3, 1], [3, 2], [3, 3]] };
+  const layout = buildRoadLayout([main, trail], [], cols, worldOf, view, hw => hw + ROAD_TICK * s);
+
+  const jIdx = 3 * cols + 3;
+  assert.equal(layout.isHub.get(jIdx), false, "two widest exits should not break into a hub");
+  const th = layout.through.get(jIdx);
+  assert.ok(th);
+  approx(th.hw, 0.18 * s);
+  assert.equal(th.branches.length, 1);
+  approx(th.branches[0].hw, 0.08 * s);
+
+  // Main road trace curves smoothly past (3,3) without visiting the hex centre.
+  const C = worldOf(3, 3);
+  const cx = C.x * s, cy = C.y * s;
+  const dMainCenter = distanceToRoadPath(cx, cy, main.path, layout, cols);
+  assert.ok(dMainCenter > 10, `expected main road to curve away from centre, got ${dMainCenter}`);
+  approx(distanceToRoadPath(th.kx, th.ky, main.path, layout, cols), 0, 1e-6);
+
+  // Trail terminates right at the dominant chord midpoint K.
+  approx(distanceToRoadPath(th.kx, th.ky, trail.path, layout, cols), 0, 1e-6);
+
+  // Trail pass-through hex (3,2) keeps Trail width on its straight chord.
+  const trailStraight = layout.straights.find(st => st.col === 3 && st.row === 2);
+  assert.ok(trailStraight);
+  approx(trailStraight.hw, 0.08 * s);
+
+  // If a city sits on the mixed-size junction, it stays anchored as a hub at the hex centre.
+  const cityLayout = buildRoadLayout([main, trail], [{ col: 3, row: 3 }], cols, worldOf, view, hw => hw + ROAD_TICK * s);
+  assert.equal(cityLayout.isHub.get(jIdx), true);
+  approx(distanceToRoadPath(cx, cy, main.path, cityLayout, cols), 0, 1e-6);
+});
+
+test("junctions without a unique widest pair fall back to a hub sized to the widest spoke", () => {
+  const cols = 10;
+  const view = { scale: 40, offX: 0, offY: 0 };
+  const s = view.scale;
+  // One trade road terminates at (2,2) where two secondary roads branch out (1 widest, not 2).
+  const trade = { size: "trade", path: [[1, 2], [2, 2]] };
+  const secA = { size: "secondary", path: [[2, 2], [3, 2]] };
+  const secB = { size: "secondary", path: [[2, 2], [2, 1]] };
+  const layout = buildRoadLayout([trade, secA, secB], [], cols, worldOf, view, hw => hw + ROAD_TICK * s);
 
   const junctionIdx = 2 * cols + 2;
   const hub = layout.hubs.find(h => h.idx === junctionIdx);
-  assert.ok(hub, "junction should be a hub");
+  assert.ok(hub, "1-widest junction should be a hub");
   approx(hub.hw, 0.30 * s);
 
   const spokeWidths = hub.spokes.map(sp => sp.hw).sort((a, b) => a - b);
   assert.equal(spokeWidths.length, 3);
-  approx(spokeWidths[0], 0.08 * s);
-  approx(spokeWidths[1], 0.30 * s);
+  approx(spokeWidths[0], 0.13 * s);
+  approx(spokeWidths[1], 0.13 * s);
   approx(spokeWidths[2], 0.30 * s);
-
-  // Trail pass-through hex (2,1) keeps Trail width on its straight chord.
-  const trailStraight = layout.straights.find(st => st.col === 2 && st.row === 1);
-  assert.ok(trailStraight);
-  approx(trailStraight.hw, 0.08 * s);
 });
 
 test("end-to-end size transition becomes a hub sized to the wider road", () => {
