@@ -18,10 +18,10 @@ type StoredCity = Omit<City, "id"> & { id?: string };
 // list or an object without `size`.
 type StoredRoad = number[][] | (Omit<Road, "id" | "size"> & { id?: string; size?: string });
 
-export const CITY_KINDS = ["capital", "major", "town"];
+export const CITY_KINDS = ["capital", "major", "city", "town"];
 export const ROAD_SIZES = ["trail", "secondary", "main", "trade"];
 export const DEFAULT_ROAD_SIZE = "main";
-export const RENDER_MODES = ["regular", "colored_pencil"] as const;
+export const RENDER_MODES = ["regular", "colored_pencil", "mario_world"] as const;
 export type RenderMode = (typeof RENDER_MODES)[number];
 export const DEFAULT_RENDER_MODE: RenderMode = "regular";
 

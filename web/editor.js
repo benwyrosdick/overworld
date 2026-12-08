@@ -51,7 +51,12 @@ const TOOL_HINTS = {
         "<kbd>Esc</kbd> cancels.",
 };
 
-const CITY_KINDS = [["capital", "Capital"], ["major", "Major city"], ["town", "Town"]];
+const CITY_KINDS = [
+  ["town", "Town"],
+  ["city", "City"],
+  ["major", "Major city"],
+  ["capital", "Capital"],
+];
 const ROAD_SIZES = [
   ["trail", "Trail"],
   ["secondary", "Secondary road"],

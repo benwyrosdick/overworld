@@ -3,12 +3,17 @@
 // are dispatched from drawTerrainRange through this module.
 
 import { DEFAULT_RENDER_MODE, RENDER_MODES, normalizeRenderMode } from "../convex/features.ts";
+export {
+  SMW_PALETTE, smwTerrainColors, drawMarioWorldTerrainRange,
+  drawMarioWorldRoads, drawMarioWorldCities,
+} from "./smw-renderer.js";
 
 export { DEFAULT_RENDER_MODE, RENDER_MODES, normalizeRenderMode };
 
 export const RENDER_MODE_OPTIONS = [
   { id: "regular", label: "Regular" },
   { id: "colored_pencil", label: "Colored pencil" },
+  { id: "mario_world", label: "Super Mario World" },
 ];
 
 const SQ3 = Math.sqrt(3);

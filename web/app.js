@@ -15,7 +15,8 @@ import {
 import { TOKEN_COLORS, effectiveTokenColor } from "../convex/tokenColors.ts";
 import { initNewMap } from "./new-map.js";
 import {
-  drawColoredPencilTerrainRange, normalizeRenderMode,
+  drawColoredPencilTerrainRange, drawMarioWorldCities, drawMarioWorldRoads,
+  drawMarioWorldTerrainRange, normalizeRenderMode,
 } from "./render-modes.js";
 
 // Overworld Atlas — hex map viewer: pan, zoom, hover info, route measurement.
@@ -312,11 +313,17 @@ function drawTerrain(ctx, view, W, H) {
 
 // Terrain fills, seams and glyphs for the cell block rows r0..r1 × cols c0..c1.
 function drawTerrainRange(ctx, s, offX, offY, r0, r1, c0, c1) {
-  if (currentRenderMode() === "colored_pencil") {
-    drawColoredPencilTerrainRange(ctx, s, offX, offY, r0, r1, c0, c1, {
+  const mode = currentRenderMode();
+  if (mode === "colored_pencil" || mode === "mario_world") {
+    const env = {
       map, defOf, focusTerrain, CORNER_X, CORNER_Y, SHADE_AMTS,
       GLYPH_COUNTS, addHexPath, mottleLevel, hexRng, glyphKindOf,
-    });
+    };
+    if (mode === "mario_world") {
+      drawMarioWorldTerrainRange(ctx, s, offX, offY, r0, r1, c0, c1, env);
+    } else {
+      drawColoredPencilTerrainRange(ctx, s, offX, offY, r0, r1, c0, c1, env);
+    }
     return;
   }
   const cols = map.meta.cols, terrain = map.terrain;
@@ -800,6 +807,11 @@ function drawRoadPaths(roads) {
 
   const layout = buildRoadLayout(roads, map.cities, cols, worldOf, view, hw => hw + tick);
 
+  if (currentRenderMode() === "mario_world") {
+    drawMarioWorldRoads(ctx, layout, s, terrain, defOf, glyphKindOf, bandQuad);
+    return;
+  }
+
   const cellFill = (idx, col, row) => shade(
     roadTint(terrain[idx]).fill,
     SHADE_AMTS[mottleLevel(col, row)] * 0.5,
@@ -997,10 +1009,11 @@ function drawRoadLabels() {
     ctx.translate(x, y);
     ctx.rotate(ang);
     const dy = -(roadHalfWidth(road.size) * s + px * 0.7);  // sit just above the band
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = "rgba(244, 238, 222, 0.8)";
+    const smw = currentRenderMode() === "mario_world";
+    ctx.lineWidth = smw ? 3.5 : 3;
+    ctx.strokeStyle = smw ? "#181820" : "rgba(244, 238, 222, 0.8)";
     ctx.strokeText(road.name, 0, dy);
-    ctx.fillStyle = "#4a3620";
+    ctx.fillStyle = smw ? "#fff4c0" : "#4a3620";
     ctx.fillText(road.name, 0, dy);
     ctx.restore();
   }
@@ -1021,6 +1034,10 @@ function drawCities() {
   if (!map || !map.cities) return;
   const s = view.scale;
   const W = canvas.clientWidth, H = canvas.clientHeight;
+  if (currentRenderMode() === "mario_world") {
+    drawMarioWorldCities(ctx, map.cities, worldOf, view, W, H, textZoomFactor);
+    return;
+  }
   // City names scale with the zoom like region labels: the base 11px is the
   // size at the reference zoom, grown or shrunk by the same clamped factor.
   const px = Math.round(11 * textZoomFactor(view));
@@ -1033,8 +1050,9 @@ function drawCities() {
     const X = w.x * s + view.offX;
     const Y = w.y * s + view.offY;
     if (X < -60 || Y < -20 || X > W + 60 || Y > H + 20) continue;
-    const rad = city.kind === "capital" ? 3.6 :
-                city.kind === "major" ? 2.7 : 2.1;
+    const rad = city.kind === "capital" ? 3.8 :
+                city.kind === "major" ? 3.0 :
+                city.kind === "city" ? 2.5 : 2.1;
     ctx.beginPath();
     ctx.arc(X, Y, rad + 1.1, 0, Math.PI * 2);
     ctx.fillStyle = "rgba(244, 238, 222, 0.95)";
