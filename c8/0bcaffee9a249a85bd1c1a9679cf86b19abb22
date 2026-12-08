@@ -1,0 +1,30 @@
+convex/features.ts
+  h_4d9554034adb05 24-32
+convex/maps.ts
+  h_4d9554034adb05 4-6,50-54,75-79,144-157
+convex/schema.ts
+  h_4d9554034adb05 24
+scripts/render-modes.test.mjs
+  h_4d9554034adb05 1-103
+web/app.js
+  h_4d9554034adb05 17-19,29,165-178,180,182-183,211,315-321,1772,1831,2155
+web/editor.js
+  h_4d9554034adb05 18,27,141,145-150,251-257,285-288,301-305,353,427,432,1084-1101
+web/index.html
+  h_4d9554034adb05 34-36
+web/render-modes.js
+  h_4d9554034adb05 1-686
+web/style.css
+  h_4d9554034adb05 238-254
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c80bcaffee9a249a85bd1c1a9679cf86b19abb22",
+  "prompts": {},
+  "humans": {
+    "h_4d9554034adb05": {
+      "author": "Ben Wyrosdick <ben.wyrosdick@gmail.com>"
+    }
+  }
+}
