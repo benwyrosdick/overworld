@@ -1,0 +1,22 @@
+scripts/render-modes.test.mjs
+  h_4d9554034adb05 5-7,56,105-122
+web/app.js
+  h_4d9554034adb05 18-19,814-819
+web/pencil-preview.html
+  h_4d9554034adb05 1-12
+web/pencil-preview.js
+  h_4d9554034adb05 1-129
+web/render-modes.js
+  h_4d9554034adb05 6,168-172,207-209,213-218,226,242-243,266,268,271-289,298-311,313-316,318-319,321-327,330,348,353,727-1244
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c84c0b534a8b99c3d9a61386514f7b57e7e638ed",
+  "prompts": {},
+  "humans": {
+    "h_4d9554034adb05": {
+      "author": "Ben Wyrosdick <ben.wyrosdick@gmail.com>"
+    }
+  }
+}
