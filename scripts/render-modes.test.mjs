@@ -2,8 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   DEFAULT_RENDER_MODE, RENDER_MODE_OPTIONS, RENDER_MODES,
-  drawColoredPencilTerrainRange, drawMarioWorldCities, drawMarioWorldRoads,
-  drawMarioWorldTerrainRange, hexChord, normalizeRenderMode, smwTerrainColors,
+  drawColoredPencilRoads, drawColoredPencilTerrainRange, drawMarioWorldCities,
+  drawMarioWorldRoads, drawMarioWorldTerrainRange, hexChord, normalizeRenderMode,
+  smwTerrainColors,
 } from "../web/render-modes.js";
 import { buildRoadLayout } from "../web/roads.js";
 
@@ -52,6 +53,7 @@ test("drawColoredPencilTerrainRange renders fills, pencil strokes, edges, and gl
     moveTo() { this.ops++; }
     lineTo() { this.ops++; }
     quadraticCurveTo() { this.ops++; }
+    arc() { this.ops++; }
     closePath() { this.ops++; }
   };
   try {
@@ -100,6 +102,24 @@ test("drawColoredPencilTerrainRange renders fills, pencil strokes, edges, and gl
     drawColoredPencilTerrainRange(ctx, 28, 10, 10, 0, 1, 0, 2, { ...env, focusTerrain: "forest" });
     assert.ok(fills > 0);
     assert.ok(strokes > 0);
+
+    // Colored pencil roads render base washes, longitudinal strokes, sketchy borders & ticks.
+    const worldOf = (col, row) => ({ x: SQ3 * (col + 0.5 * (row & 1)), y: 1.5 * row });
+    const view = { scale: 28, offX: 10, offY: 10 };
+    const layout = buildRoadLayout(
+      [
+        { size: "trade", path: [[0, 0], [1, 0], [2, 0]] },
+        { size: "trail", path: [[1, 0], [1, 1], [2, 1]] },
+      ],
+      [], 3, worldOf, view, hw => hw + 0.045 * view.scale,
+    );
+    fills = 0; strokes = 0;
+    drawColoredPencilRoads(ctx, layout, view, {
+      terrain: map.terrain, defOf, SHADE_AMTS: env.SHADE_AMTS,
+      mottleLevel: env.mottleLevel, hexRng: env.hexRng,
+      tick: 0.045 * view.scale, step: 0.18 * view.scale,
+    });
+    assert.ok(fills > 0 && strokes > 0);
   } finally {
     globalThis.Path2D = PrevPath2D;
   }

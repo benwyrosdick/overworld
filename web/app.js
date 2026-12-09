@@ -15,8 +15,8 @@ import {
 import { TOKEN_COLORS, effectiveTokenColor } from "../convex/tokenColors.ts";
 import { initNewMap } from "./new-map.js";
 import {
-  drawColoredPencilTerrainRange, drawMarioWorldCities, drawMarioWorldRoads,
-  drawMarioWorldTerrainRange, normalizeRenderMode,
+  drawColoredPencilRoads, drawColoredPencilTerrainRange, drawMarioWorldCities,
+  drawMarioWorldRoads, drawMarioWorldTerrainRange, normalizeRenderMode,
 } from "./render-modes.js";
 
 // Overworld Atlas — hex map viewer: pan, zoom, hover info, route measurement.
@@ -809,6 +809,12 @@ function drawRoadPaths(roads) {
 
   if (currentRenderMode() === "mario_world") {
     drawMarioWorldRoads(ctx, layout, s, terrain, defOf, glyphKindOf, bandQuad);
+    return;
+  }
+  if (currentRenderMode() === "colored_pencil") {
+    drawColoredPencilRoads(ctx, layout, view, {
+      terrain, defOf, SHADE_AMTS, mottleLevel, hexRng, tick, step,
+    });
     return;
   }
 
