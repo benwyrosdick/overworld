@@ -1,0 +1,20 @@
+convex/features.ts
+  h_4d9554034adb05 24
+scripts/render-modes.test.mjs
+  h_4d9554034adb05 4-7,15,17-22,27,218-345
+web/app.js
+  h_4d9554034adb05 19-20,318,325-326,823-828
+web/render-modes.js
+  h_4d9554034adb05 17,1246-2330
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8ebfd69b2d782f867d4edd4250d00b54c5fcdc8a",
+  "prompts": {},
+  "humans": {
+    "h_4d9554034adb05": {
+      "author": "Ben Wyrosdick <ben.wyrosdick@gmail.com>"
+    }
+  }
+}
