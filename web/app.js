@@ -16,7 +16,8 @@ import { TOKEN_COLORS, effectiveTokenColor } from "../convex/tokenColors.ts";
 import { initNewMap } from "./new-map.js";
 import {
   drawColoredPencilRoads, drawColoredPencilTerrainRange, drawMarioWorldCities,
-  drawMarioWorldRoads, drawMarioWorldTerrainRange, normalizeRenderMode,
+  drawMarioWorldRoads, drawMarioWorldTerrainRange, drawPencilRoads,
+  drawPencilTerrainRange, normalizeRenderMode,
 } from "./render-modes.js";
 
 // Overworld Atlas — hex map viewer: pan, zoom, hover info, route measurement.
@@ -314,13 +315,15 @@ function drawTerrain(ctx, view, W, H) {
 // Terrain fills, seams and glyphs for the cell block rows r0..r1 × cols c0..c1.
 function drawTerrainRange(ctx, s, offX, offY, r0, r1, c0, c1) {
   const mode = currentRenderMode();
-  if (mode === "colored_pencil" || mode === "mario_world") {
+  if (mode === "colored_pencil" || mode === "pencil" || mode === "mario_world") {
     const env = {
       map, defOf, focusTerrain, CORNER_X, CORNER_Y, SHADE_AMTS,
       GLYPH_COUNTS, addHexPath, mottleLevel, hexRng, glyphKindOf,
     };
     if (mode === "mario_world") {
       drawMarioWorldTerrainRange(ctx, s, offX, offY, r0, r1, c0, c1, env);
+    } else if (mode === "pencil") {
+      drawPencilTerrainRange(ctx, s, offX, offY, r0, r1, c0, c1, env);
     } else {
       drawColoredPencilTerrainRange(ctx, s, offX, offY, r0, r1, c0, c1, env);
     }
@@ -813,6 +816,12 @@ function drawRoadPaths(roads) {
   }
   if (currentRenderMode() === "colored_pencil") {
     drawColoredPencilRoads(ctx, layout, view, {
+      terrain, defOf, SHADE_AMTS, mottleLevel, hexRng, tick, step,
+    });
+    return;
+  }
+  if (currentRenderMode() === "pencil") {
+    drawPencilRoads(ctx, layout, view, {
       terrain, defOf, SHADE_AMTS, mottleLevel, hexRng, tick, step,
     });
     return;
