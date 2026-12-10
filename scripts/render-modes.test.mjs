@@ -1,10 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  DEFAULT_RENDER_MODE, GRAPHITE_GRADES, GRAPHITE_PAPER, RENDER_MODE_OPTIONS,
-  RENDER_MODES, drawColoredPencilRoads, drawColoredPencilTerrainRange,
-  drawMarioWorldCities, drawMarioWorldRoads, drawMarioWorldTerrainRange,
-  drawPencilRoads, drawPencilTerrainRange, hexChord, normalizeRenderMode,
+  DEFAULT_RENDER_MODE, RENDER_MODE_OPTIONS, RENDER_MODES,
+  drawColoredPencilRoads, drawColoredPencilTerrainRange, drawMarioWorldCities,
+  drawMarioWorldRoads, drawMarioWorldTerrainRange, hexChord, normalizeRenderMode,
   smwTerrainColors,
 } from "../web/render-modes.js";
 import { buildRoadLayout } from "../web/roads.js";
@@ -12,19 +11,14 @@ import { buildRoadLayout } from "../web/roads.js";
 const SQ3 = Math.sqrt(3);
 const approx = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `${a} ≈ ${b}`);
 
-test("render mode registry includes regular, colored_pencil, pencil, and mario_world with regular default", () => {
+test("render mode registry includes regular, colored_pencil, and mario_world with regular default", () => {
   assert.equal(DEFAULT_RENDER_MODE, "regular");
-  assert.deepEqual([...RENDER_MODES], ["regular", "colored_pencil", "pencil", "mario_world"]);
-  assert.deepEqual(RENDER_MODE_OPTIONS.map(o => o.id), ["regular", "colored_pencil", "pencil", "mario_world"]);
-  assert.deepEqual(
-    RENDER_MODE_OPTIONS.map(o => o.label),
-    ["Regular", "Colored pencil", "Pencil", "Super Mario World"],
-  );
+  assert.deepEqual([...RENDER_MODES], ["regular", "colored_pencil", "mario_world"]);
+  assert.deepEqual(RENDER_MODE_OPTIONS.map(o => o.id), ["regular", "colored_pencil", "mario_world"]);
   assert.equal(normalizeRenderMode(undefined), "regular");
   assert.equal(normalizeRenderMode("unknown_mode"), "regular");
   assert.equal(normalizeRenderMode("regular"), "regular");
   assert.equal(normalizeRenderMode("colored_pencil"), "colored_pencil");
-  assert.equal(normalizeRenderMode("pencil"), "pencil");
   assert.equal(normalizeRenderMode("mario_world"), "mario_world");
 });
 
@@ -211,134 +205,6 @@ test("Super Mario World renderer draws terrain cliffs, roads/bridges, and level-
     drawMarioWorldCities(ctx, cities, worldOf, view, 800, 600, () => 1.5);
     assert.ok(fills > 0 && strokes > 0);
     assert.equal(texts, cities.length * 2);
-  } finally {
-    globalThis.Path2D = PrevPath2D;
-  }
-});
-
-test("Pencil renderer draws cool paper, distinct 2H/HB/2B/4B graphite strokes, borders, glyphs, and roads", () => {
-  const PrevPath2D = globalThis.Path2D;
-  globalThis.Path2D = class MockPath2D {
-    constructor() { this.ops = 0; }
-    moveTo() { this.ops++; }
-    lineTo() { this.ops++; }
-    quadraticCurveTo() { this.ops++; }
-    arc() { this.ops++; }
-    closePath() { this.ops++; }
-  };
-  try {
-    const parseHex = hex => {
-      const n = parseInt(hex.slice(1), 16);
-      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-    };
-    const luma = hex => {
-      const [r, g, b] = parseHex(hex);
-      return 0.299 * r + 0.587 * g + 0.114 * b;
-    };
-
-    // Cool paper is not warm cream (#f4edd9): blue channel >= red channel.
-    const [pr, , pb] = parseHex(GRAPHITE_PAPER);
-    assert.ok(pb >= pr, `GRAPHITE_PAPER (${GRAPHITE_PAPER}) should be cool, not warm`);
-
-    // 2H -> HB -> 2B -> 4B get strictly darker and strictly broader.
-    const grades = ["2H", "HB", "2B", "4B"];
-    for (let i = 0; i < grades.length - 1; i++) {
-      const a = GRAPHITE_GRADES[grades[i]];
-      const b = GRAPHITE_GRADES[grades[i + 1]];
-      assert.ok(luma(a.color) > luma(b.color), `${grades[i]} should be lighter than ${grades[i + 1]}`);
-      assert.ok(a.minW < b.minW, `${grades[i]} minW should be finer than ${grades[i + 1]}`);
-      assert.ok(a.widths[1] < b.widths[1], `${grades[i]} width should be finer than ${grades[i + 1]}`);
-    }
-
-    const strokeLog = [];
-    const fillColors = new Set();
-    let fills = 0, strokes = 0;
-    const ctx = {
-      globalAlpha: 1, fillStyle: "", strokeStyle: "", lineWidth: 1, lineCap: "", lineJoin: "",
-      save() {}, restore() {},
-      beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, arc() {},
-      fill() { fills++; if (typeof this.fillStyle === "string") fillColors.add(this.fillStyle); },
-      stroke(p) {
-        strokes++;
-        strokeLog.push({ color: this.strokeStyle, width: this.lineWidth, ops: p ? p.ops : 1 });
-      },
-      createPattern() { return null; },
-    };
-
-    const CORNER_X = [], CORNER_Y = [];
-    for (let k = 0; k < 6; k++) {
-      const a = Math.PI / 6 + k * Math.PI / 3;
-      CORNER_X.push(Math.cos(a));
-      CORNER_Y.push(Math.sin(a));
-    }
-    const terrains = [
-      { id: "plains", name: "Plains", color: "#a6b968", texture: "grass" },
-      { id: "forest", name: "Forest", color: "#41763f", texture: "trees" },
-      { id: "ocean", name: "Ocean", color: "#2a6f96", texture: "waves" },
-      { id: "mountains", name: "Mountains", color: "#8d867c", texture: "ridges" },
-    ];
-    const map = {
-      meta: { cols: 4, rows: 2, renderMode: "pencil" },
-      terrains,
-      terrain: ["plains", "forest", "mountains", "ocean", "ocean", "forest", "mountains", "plains"],
-    };
-    const defOf = Object.fromEntries(terrains.map(t => [t.id, t]));
-    const env = {
-      map, defOf, focusTerrain: null, CORNER_X, CORNER_Y,
-      SHADE_AMTS: [-0.08, -0.035, 0, 0.045, 0.09],
-      GLYPH_COUNTS: { grass: 3, trees: 4, waves: 3, ridges: 3 },
-      addHexPath(p) { p.moveTo(0, 0); p.closePath(); },
-      mottleLevel: () => 2,
-      hexRng: () => { let v = 0.25; return () => { v = (v + 0.37) % 1; return v; }; },
-      glyphKindOf: d => d.texture,
-    };
-
-    // Default zoom (s = 8) must draw all four graphite grades with visible strokes.
-    drawPencilTerrainRange(ctx, 8, 10, 10, 0, 1, 0, 3, env);
-    assert.ok(fills > 0 && strokes > 0);
-    for (const grade of grades) {
-      const col = GRAPHITE_GRADES[grade].color;
-      assert.ok(
-        strokeLog.some(e => e.color === col && e.ops > 0),
-        `expected non-empty ${grade} strokes at default zoom`,
-      );
-    }
-    // Every fill and stroke color is near-neutral (no chromatic pigment).
-    for (const col of [...fillColors, ...strokeLog.map(e => e.color)]) {
-      const [r, g, b] = parseHex(col);
-      assert.ok(Math.max(r, g, b) - Math.min(r, g, b) <= 16, `expected monochrome graphite/paper, got ${col}`);
-    }
-
-    // Legend focus runs cleanly.
-    fills = 0; strokes = 0;
-    drawPencilTerrainRange(ctx, 28, 10, 10, 0, 1, 0, 3, { ...env, focusTerrain: "forest" });
-    assert.ok(fills > 0 && strokes > 0);
-
-    // Pencil roads render graphite strokes and borders for trail/main/trade.
-    const worldOf = (col, row) => ({ x: SQ3 * (col + 0.5 * (row & 1)), y: 1.5 * row });
-    const view = { scale: 28, offX: 10, offY: 10 };
-    const layout = buildRoadLayout(
-      [
-        { size: "trade", path: [[0, 0], [1, 0], [2, 0]] },
-        { size: "main", path: [[1, 0], [1, 1], [2, 1]] },
-        { size: "trail", path: [[2, 0], [3, 0]] },
-      ],
-      [], 4, worldOf, view, hw => hw + 0.045 * view.scale,
-    );
-    fills = 0; strokes = 0; strokeLog.length = 0;
-    drawPencilRoads(ctx, layout, view, {
-      terrain: map.terrain, defOf, SHADE_AMTS: env.SHADE_AMTS,
-      mottleLevel: env.mottleLevel, hexRng: env.hexRng,
-      tick: 0.045 * view.scale, step: 0.18 * view.scale,
-    });
-    assert.ok(fills > 0 && strokes > 0);
-    for (const grade of grades) {
-      const col = GRAPHITE_GRADES[grade].color;
-      assert.ok(
-        strokeLog.some(e => e.color === col && e.ops > 0),
-        `expected non-empty ${grade} road strokes`,
-      );
-    }
   } finally {
     globalThis.Path2D = PrevPath2D;
   }
